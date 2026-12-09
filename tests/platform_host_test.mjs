@@ -377,9 +377,66 @@ test('Miles music and ambience load on their own host thread; speech still loads
   assert.equal(call('AIL_stream_status',gone),2);assert.equal(seen.find(c=>c.address===5).cpu,threads[1].cpu,'delivered by the service thread');
   assert.deepEqual(logged,['Audio stream Sound\\Ambient\\Missing.wav: Unable to open audio file: Sound\\Ambient\\Missing.wav']);
   assert.equal(audio.buffers.size,buffers);assert.equal(h.handles.has(closed),false);assert.equal(decodes.length,0);
-  // Speech stays with the calling thread and is decoded in the call.
+  // Speech stays with the calling guest thread, but waits asynchronously for
+  // the page's decoder so a slow decode cannot time out the sync audio bridge.
   h.currentCPU=0x1000;
   const speech=call('AIL_open_stream',driver,h.string('Sound\\Dialogue\\Orc01.mp3'),0);assert.equal(typeof speech.then,'function');
-  await release();const speechId=await speech;
-  assert.equal(seen.filter(c=>c.cpu===0x1000).length,5);assert.deepEqual(decodes,['sync']);assert.equal(h.handles.get(speechId).duration,2);
+  await release();while(typeof decodes[0]!=='function')await tick();decodes.shift()();const speechId=await speech;
+  assert.equal(seen.filter(c=>c.cpu===0x1000).length,5);assert.deepEqual(decodes,[]);assert.equal(h.handles.get(speechId).duration,2);
+  call('AIL_shutdown');h.scheduler.stopped=true;
+});
+
+test('Miles EOS ignores released/restarted handles, including an already dispatched callback',async t=>{
+  for(const spatial of [false,true])await t.test(spatial?'3D':'2D',async()=>{
+    const audio=new Audio();audio.setSpatial=()=>{};audio.setListener=()=>{};
+    const h=new Host({audio}),call=(name,...args)=>h.invoke('mss32.dll','AIL_'+name,...args);
+    const jobs=[],tick=()=>new Promise(resolve=>setTimeout(resolve,10));
+    h.scheduler={stopped:false,create(){setTimeout(()=>h.handlers.get('wc3host.dll!MilesServiceThread').fn([0]),0);return{cpu:0x7000};},
+      call(cpu,address,args){return new Promise(resolve=>jobs.push({cpu,address,args,resolve}));},fail(error){assert.fail(error);}};
+    call('startup');let driver;
+    if(spatial){call('enumerate_3D_providers',128,132,136);driver=h.u32(132);call('open_3D_provider',driver);}
+    else driver=call('open_digital_driver',8000,8,1,0);
+    h.copyIn(256,wav());call('WAV_info',256,320);
+    const sample=()=>{
+      const id=call(spatial?'allocate_3D_sample_handle':'allocate_sample_handle',driver);
+      if(spatial)call('set_3D_sample_info',id,320);else call('set_named_sample_file',id,0,256,48,0);
+      call(spatial?'set_3D_user_data':'set_sample_user_data',id,0,0x123456);
+      call('register_EOS_callback',id,0x1234);return id;
+    };
+    const end=id=>{call('start_sample',id);audio.voices.get(h.handles.get(id).voice).state='ended';call('sample_status',id);};
+    const release=id=>call(spatial?'release_3D_sample_handle':'release_sample_handle',id);
+    const a=sample(),b=sample(),c=sample(),d=sample(),e=sample();
+    try{
+      end(a);for(let i=0;!jobs.length&&i<50;i++)await tick();assert.equal(jobs.length,1);
+      end(b);end(c);end(d);end(e);release(b);call('start_sample',c);call('register_EOS_callback',d,0);
+      release(a);
+      h.currentCPU=0x7000;
+      assert.equal(call(spatial?'3D_user_data':'sample_user_data',a,0),0,'cancelled in-flight EOS sees detached user data');
+      h.currentCPU=0x1000;
+      assert.throws(()=>call(spatial?'3D_user_data':'sample_user_data',a,0),/invalid handle/,'unrelated calls remain checked');
+      jobs[0].resolve();await tick();
+      assert.deepEqual(jobs.map(j=>j.args),[[a],[e]],'released, restarted and unregistered queued EOS must be discarded');
+      h.currentCPU=0x7000;assert.equal(call(spatial?'3D_user_data':'sample_user_data',e,0),0x123456);
+      jobs[1].resolve();await tick();
+    }finally{h.currentCPU=0x1000;h.scheduler.stopped=true;call('shutdown');for(const job of jobs)job.resolve();}
+    assert.equal(audio.voices.size,0);assert.equal(audio.buffers.size,0);
+  });
+});
+
+test('a playback check that the page does not answer in time does not stop the game',async()=>{
+  const audio=new Audio(),h=new Host({audio}),call=(name,...args)=>h.invoke('mss32.dll','AIL_'+name,...args),jobs=[],logs=[];
+  h.log=message=>logs.push(message);
+  h.scheduler={stopped:false,create(){setTimeout(()=>h.handlers.get('wc3host.dll!MilesServiceThread').fn([0]),0);return{cpu:0x7000};},
+    call(cpu,address,args){jobs.push(args);return Promise.resolve();},fail(error){assert.fail(error);}};
+  call('startup');const driver=call('open_digital_driver',8000,8,1,0),id=call('allocate_sample_handle',driver);
+  h.copyIn(256,wav());call('set_named_sample_file',id,0,256,48,0);call('register_EOS_callback',id,0x1234);
+  const getState=audio.getState.bind(audio);let failures=0;
+  audio.getState=voice=>{if(!failures++)throw new Error('PCM audio: main-thread getState timed out');return getState(voice);};
+  call('start_sample',id);audio.voices.get(h.handles.get(id).voice).state='ended';
+  // The 4-byte sample ends at once; the timer check fails once, then retries.
+  for(let i=0;i<150&&!jobs.length;i++)await new Promise(resolve=>setTimeout(resolve,20));
+  try{
+    assert.deepEqual(jobs,[[id]],'EOS arrives after the retry');
+    assert.equal(failures>1,true);assert.match(logs.join('\n'),/Miles playback check: PCM audio: main-thread getState timed out/);
+  }finally{h.scheduler.stopped=true;call('shutdown');}
 });

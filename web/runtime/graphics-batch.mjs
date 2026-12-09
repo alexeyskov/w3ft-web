@@ -70,6 +70,8 @@ add('glTexGenfv',3,STATE,{pointer:2,bytes:a=>a[1]===0x2500?4:16});
 add('glDrawElements',4,DRAW_ELEMENTS);add('glDrawArrays',3,DRAW_ARRAYS);
 add('glTexImage2D',9,TEX_IMAGE);add('glTexSubImage2D',9,TEX_SUB_IMAGE);add('glDeleteTextures',2,DELETE_TEXTURES);
 add('wglSwapLayerBuffers',2,SWAP,{result:1});add('SwapBuffers',1,SWAP,{dll:'gdi32.dll',result:1});
+// Scope of the console's 3D clock; ordered with both immediate and batched GL.
+add('WidescreenClock',1,STATE,{dll:'wc3.dll'});
 
 // The native recorder owns only STATE calls without worker-side mirrors.
 // Keep array layout, texture unpack state, queries and frame pacing in JS.

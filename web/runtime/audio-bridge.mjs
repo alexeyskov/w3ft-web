@@ -17,11 +17,10 @@ export class WorkerAudio {
     if(!Number.isFinite(timeout)||timeout<=0)fail('invalid audio RPC timeout');
     this.post=post;this.wait=wait;this.timeout=timeout;this.trace=trace;
     this.control=new SharedArrayBuffer(CONTROL_BYTES);this.sequence=0;
-    this.nextBuffer=1;this.nextVoice=1;this.buffers=new Set();this.voices=new Set();this.failed=false;
+    this.nextBuffer=1;this.nextVoice=1;this.buffers=new Set();this.voices=new Set();
   }
   _request(method,fields={},transfer=[]) {
-    if(this.failed)fail('audio bridge is unavailable after a timeout');
-    const status=new Int32Array(this.control,0,1),view=new DataView(this.control),sequence=++this.sequence;
+    const control=this.control,status=new Int32Array(control,0,1),view=new DataView(control),sequence=++this.sequence;
     Atomics.store(status,0,0);view.setUint32(4,0,true);view.setFloat64(8,0,true);
     const guestTrace=this.trace();
     this.post({type:'audio',method,sequence,control:this.control,guestTrace,...fields},transfer);
@@ -29,11 +28,15 @@ export class WorkerAudio {
     while(Atomics.load(status,0)===0){
       const result=this.wait(status,0,this.timeout);
       if(result==='timed-out'&&Atomics.compareExchange(status,0,0,-2)===0){
-        this.failed=true;const error=new AudioHostError(`main-thread ${method} timed out`);
+        // Retire this mailbox permanently: a late reply must not acknowledge
+        // the next command. One failed decode must not poison every subsequent
+        // sound (or replace the original error with "bridge unavailable").
+        this.control=new SharedArrayBuffer(CONTROL_BYTES);
+        const error=new AudioHostError(`main-thread ${method} timed out`);
         error.details={operation:method,sequence,guestTrace};throw error;
       }
     }
-    return this._result(this.control,method,sequence,guestTrace);
+    return this._result(control,method,sequence,guestTrace);
   }
   _result(control,method,sequence,guestTrace){
     const status=new Int32Array(control,0,1),view=new DataView(control);
@@ -49,7 +52,6 @@ export class WorkerAudio {
   // The same request without stopping the worker: its own control words,
   // watched with Atomics.waitAsync (older Firefox: looked at every 20 ms).
   async _requestAsync(method,fields={},transfer=[],timeout=60000){
-    if(this.failed)fail('audio bridge is unavailable after a timeout');
     const control=new SharedArrayBuffer(CONTROL_BYTES),status=new Int32Array(control,0,1),sequence=++this.sequence,guestTrace=this.trace();
     this.post({type:'audio',method,sequence,control,guestTrace,...fields},transfer);
     const deadline=performance.now()+timeout;
@@ -73,9 +75,10 @@ export class WorkerAudio {
     const id=this.nextBuffer++,data=bytes.slice();this._request('createEncodedBuffer',{id,data},[data.buffer]);this.buffers.add(id);return id;
   }
   // Decoding a music track takes the page a while: other guest threads go on.
-  async createEncodedBufferAsync(bytes){
+  // stream: a long track the page may decode a part at a time (music, ambience).
+  async createEncodedBufferAsync(bytes,{stream=false}={}){
     if(!(bytes instanceof Uint8Array))fail('encoded data must be Uint8Array');
-    const id=this.nextBuffer++,data=bytes.slice();await this._requestAsync('createEncodedBuffer',{id,data},[data.buffer]);this.buffers.add(id);return id;
+    const id=this.nextBuffer++,data=bytes.slice();await this._requestAsync('createEncodedBuffer',{id,data,stream:!!stream},[data.buffer]);this.buffers.add(id);return id;
   }
   bufferInfo(id,field){return this._request('bufferInfo',{id,field});}
   play(bufferId,options={}){const id=this.nextVoice++;this._request('play',{id,bufferId,options:{...options}});this.voices.add(id);return id;}
@@ -108,7 +111,7 @@ export class AudioDispatcher {
     }
     if(method==='createEncodedBuffer'){
       if(this.buffers.has(id))fail(`duplicate remote buffer ${id}`);
-      return this.player.createEncodedBuffer(message.data).then(native=>{
+      return this.player.createEncodedBuffer(message.data,{stream:message.stream===true}).then(native=>{
         if(this.destroyed||Atomics.load(new Int32Array(message.control,0,1),0)!==0){this.player.deleteBuffer(native);return 0;}
         this.buffers.set(id,native);return 0;
       });
@@ -141,7 +144,13 @@ export class AudioDispatcher {
     // A timed-out worker cancels queued requests before they touch WebAudio.
     if(Atomics.load(status,0)!==0)return {ok:false,cancelled:true};
     const success=result=>{
-      if(Atomics.load(status,0)!==0)return {ok:false,cancelled:true};
+      if(Atomics.load(status,0)!==0){
+        // The worker can time out while a synchronous WebAudio allocation is
+        // executing. Its unacknowledged handle must not leak in the page.
+        if(message.method==='play'&&this.voices.has(message.id)){this.player.releaseVoice(this.voices.get(message.id));this.voices.delete(message.id);}
+        if((message.method==='createBuffer'||message.method==='createEncodedBuffer')&&this.buffers.has(message.id)){this.player.deleteBuffer(this.buffers.get(message.id));this.buffers.delete(message.id);}
+        return {ok:false,cancelled:true};
+      }
       if(!Number.isFinite(result))fail('audio RPC returned a nonnumeric result');
       view.setFloat64(8,result,true);Atomics.store(status,0,1);Atomics.notify(status,0);
       return {ok:true};

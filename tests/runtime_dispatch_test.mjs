@@ -48,6 +48,9 @@ if (!isMainThread) {
     assert.equal(x.fixture_dispatch(cpu, targets.first, 0), 0x1112);
     fault(x, cpu, targets.missing, 0, /No lifted function for guest target/);
     fault(x, cpu, targets.missing, 1, /No lifted function for guest tail target/);
+    assert.equal(x.fixture_dispatch(cpu, targets.last, 0), 0x1112, 'The last page is searched');
+    fault(x, cpu, targets.between, 0, /No lifted function for guest target/);
+    fault(x, cpu, targets.below, 1, /No lifted function for guest tail target/);
     const before = x.wc3_trace_count();
     for (let i = 0; i < 10000; i++) {
       assert.equal(x.fixture_dispatch(cpu, targets.first, i & 1), 0x1112);

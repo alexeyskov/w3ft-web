@@ -27,6 +27,11 @@ static uint32_t initialization_order[WC3_PE_MAX_MODULES];
 static _Atomic uint32_t initialized_count;
 typedef struct Wc3Context Wc3Context;
 typedef struct { CPU cpu; Wc3Context *previous_active; } Wc3CallFrame;
+/* Win32 thread state beside the guest CPU (web/runtime/thread-state.mjs has
+ * the same layout): word 0 is the last error, then a present flag and a value
+ * for each TLS index. JS imports and native ones share it through Atomics. */
+#define WC3_TLS_CAPACITY 1088u
+#define WC3_THREAD_STATE_WORDS (1u + WC3_TLS_CAPACITY * 2u)
 struct Wc3Context {
     CPU cpu; /* Must be first: the external context handle is a CPU pointer. */
     uint32_t magic;
@@ -34,7 +39,11 @@ struct Wc3Context {
     uint64_t dispatches, dispatch_budget;
     char error_text[512];
     Wc3CallFrame frames[128];
+    uint32_t thread_id; /* zero until the host publishes the thread state */
+    _Atomic uint32_t thread_state[WC3_THREAD_STATE_WORDS];
 };
+/* Process-wide TLS indices in use (TlsAlloc/TlsFree stay in JS). */
+static _Atomic uint32_t tls_slots[WC3_TLS_CAPACITY];
 #define CONTEXT_MAGIC 0x57433343u
 _Static_assert(offsetof(Wc3Context, cpu) == 0, "Context must preserve CPU pointer ABI");
 static Wc3Context main_context = {.magic = CONTEXT_MAGIC, .dispatch_budget = 10000000};
@@ -158,7 +167,7 @@ static guest_fn_t find_function(uint32_t address) {
 static _Atomic uint16_t native_imports[NATIVE_THUNKS];
 static _Atomic uint32_t native_counts[NATIVE_THUNKS];
 EXPORT(wc3_bind_native_import) int wc3_bind_native_import(uint32_t thunk, uint32_t op) {
-    if (thunk >= NATIVE_THUNKS || !((op >= 1 && op <= 12) || (op >= 20 && op <= 22) || (op >= 30 && op <= 39))) return 0;
+    if (thunk >= NATIVE_THUNKS || !((op >= 1 && op <= 12) || (op >= 20 && op <= 22) || (op >= 30 && op <= 39) || (op >= 40 && op <= 45))) return 0;
     atomic_store_explicit(&native_imports[thunk], (uint16_t)op, memory_order_release);
     return 1;
 }
@@ -227,10 +236,75 @@ static int crt_sort(CPU *c, uint32_t base, uint32_t count, uint32_t width, uint3
     memcpy(data, sorted, (size_t)size); free(sorted); free(indices);
     return 1;
 }
+EXPORT(wc3_tls_slots_pointer) uintptr_t wc3_tls_slots_pointer(void) { return (uintptr_t)tls_slots; }
+/* The host publishes a thread's state once it has a thread ID; native TLS,
+ * last-error and critical-section imports run for that CPU from then on. */
+EXPORT(wc3_context_thread_state) uintptr_t wc3_context_thread_state(CPU *c, uint32_t id) {
+    Wc3Context *context = context_for(c);
+    if (id) context->thread_id = id;
+    return (uintptr_t)context->thread_state;
+}
+/* Storm's allocator and Warcraft's handle tables call these hundreds of
+ * millions of times in a long game: TLS and last error, and critical sections
+ * that no other thread holds. Each is the JS implementation's exact effect on
+ * the shared state (kernel.mjs, thread-services.mjs). A contended or
+ * unaligned section, or an unowned leave, returns 0: the JS import handles it
+ * (waiting, broker-owned sections, the fault). All are stdcall. */
+static int native_kernel(uint16_t op, uint32_t id, CPU *c) {
+    Wc3Context *context = (Wc3Context *)c;
+    if (context->magic != CONTEXT_MAGIC || !context->thread_id) return 0;
+    _Atomic uint32_t *state = context->thread_state;
+    uint32_t esp = c->esp, returned, args[2] = {0, 0}, result = 0;
+    unsigned argc = op == 42 ? 0 : op == 41 ? 2 : 1;
+    memcpy(&returned, wc3_mem_check(esp, 4), 4);
+    if (argc) memcpy(args, wc3_mem_check(esp + 4, argc * 4), argc * 4);
+    switch (op) {
+    case 40: /* TlsGetValue */
+        if (args[0] < WC3_TLS_CAPACITY && atomic_load(&tls_slots[args[0]])) {
+            atomic_store(&state[0], 0);
+            result = atomic_load(&state[1 + args[0] * 2]) ? atomic_load(&state[2 + args[0] * 2]) : 0;
+        } else atomic_store(&state[0], 87);
+        break;
+    case 41: /* TlsSetValue */
+        if (args[0] < WC3_TLS_CAPACITY && atomic_load(&tls_slots[args[0]])) {
+            atomic_store(&state[2 + args[0] * 2], args[1]); atomic_store(&state[1 + args[0] * 2], 1); result = 1;
+        } else atomic_store(&state[0], 87);
+        break;
+    case 42: result = atomic_load(&state[0]); break; /* GetLastError */
+    case 43: atomic_store(&state[0], args[0]); break; /* SetLastError */
+    case 44: { /* EnterCriticalSection: LockCount, RecursionCount, OwningThread, waiters at words 1-4 */
+        if (args[0] & 3) return 0;
+        int32_t *words = (int32_t *)wc3_mem_check(args[0], 24), owner = 0, recursion;
+        if (__atomic_compare_exchange_n(&words[3], &owner, (int32_t)context->thread_id, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) recursion = 1;
+        else if ((uint32_t)owner == context->thread_id) recursion = __atomic_load_n(&words[2], __ATOMIC_SEQ_CST) + 1;
+        else return 0;
+        __atomic_store_n(&words[2], recursion, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&words[1], recursion - 1 + __atomic_load_n(&words[4], __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
+        break;
+    }
+    case 45: { /* LeaveCriticalSection */
+        if (args[0] & 3) return 0;
+        int32_t *words = (int32_t *)wc3_mem_check(args[0], 24), recursion = __atomic_load_n(&words[2], __ATOMIC_SEQ_CST);
+        if ((uint32_t)__atomic_load_n(&words[3], __ATOMIC_SEQ_CST) != context->thread_id || recursion < 1) return 0;
+        __atomic_store_n(&words[2], recursion - 1, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&words[1], recursion - 2 + __atomic_load_n(&words[4], __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
+        if (recursion == 1) {
+            __atomic_store_n(&words[3], 0, __ATOMIC_SEQ_CST);
+            if (__atomic_load_n(&words[4], __ATOMIC_SEQ_CST)) __builtin_wasm_memory_atomic_notify(&words[3], UINT32_MAX);
+        }
+        break;
+    }
+    default: return 0;
+    }
+    atomic_fetch_add_explicit(&native_counts[id], 1, memory_order_relaxed);
+    c->eax = result; c->eip = returned; c->esp = esp + 4 + argc * 4;
+    return 1;
+}
 static int native_import(uint32_t id, CPU *c) {
     if (id >= NATIVE_THUNKS) return 0;
     uint16_t op = atomic_load_explicit(&native_imports[id], memory_order_acquire);
     if (!op) return 0;
+    if (op >= 40) return native_kernel(op, id, c);
     uint32_t esp = c->esp, result = 0, returned;
     memcpy(&returned, wc3_mem_check(esp, 4), 4);
     if (op != 37) atomic_fetch_add_explicit(&native_counts[id], 1, memory_order_relaxed);

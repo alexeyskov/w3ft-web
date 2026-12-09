@@ -32,7 +32,11 @@ class DispatchCacheTests(unittest.TestCase):
                 + ','.join('leaf_b' if address == second else 'leaf_a' for address in addresses) + '};\n'
                 + 'const Wc3LiftTable wc3_tables[] = {{&count, addresses, functions}};\n'
                 + 'const unsigned wc3_table_count = 1;\n')
-            (out / 'targets.json').write_text(json.dumps({'first': first, 'second': second, 'missing': missing}))
+            # Misses search only the target's 4 KiB page: the last entry, an
+            # address between entries and one below the first page.
+            (out / 'targets.json').write_text(json.dumps({'first': first, 'second': second, 'missing': missing,
+                                                          'last': addresses[-1], 'between': addresses[4000] + 8,
+                                                          'below': 0x3ff000}))
             flags = ['--target=wasm32-wasip1-threads', '-pthread', '-matomics', '-mbulk-memory', '-mtail-call',
                      '-O1', '-std=c11', '-nostartfiles', '-I' + str(ROOT / 'runtime'), '-I' + str(out),
                      '-DWC3_GUEST_BASE=0x00800000u', '-DWC3_GUEST_WINDOW=0x08000000u',

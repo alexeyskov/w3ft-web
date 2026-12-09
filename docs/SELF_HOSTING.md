@@ -80,6 +80,10 @@ make runtime
 
 The first command translates these four images into `var/lift-compact/{war3,game,storm,ijl15}`; this directory name is retained for compatibility. The DLLs are rebased using their PE relocation tables before translation. Input installation files are not modified: their original hashes are still verified, and the loader applies the same relocations at startup. Flag liveness analysis is enabled during translation. The builder applies register localization after its recursion protection and compiles with `-O2`.
 
+For the tested 1.26a `game.dll`, the builder also adapts W3TrueWidescreen's UI-width, anchoring and perspective corrections. The launcher defaults to **16:9 at 1600×900**; **Settings → Aspect ratio** offers **16:9 | 16:10 | 4:3** and filters the resolution list. The browser remembers the selected format and each format's last resolution; 16:10 starts at 1600×1000. Existing 4:3 launcher settings migrate to 16:9 using the closest available height, retaining the previous 4:3 resolution for switching back. Existing version-3 preferences keep their selection when 16:10 is added. The in-game HUD uses `StretchedConsole=1`: the panels, buttons and minimap span the screen. The world keeps its original vertical bounds (`WorldFullHeight=0`). Other game revisions need a separately verified adaptation before widescreen can be enabled.
+
+When upgrading an existing build for widescreen, run `make runtime` and `make boot-set`, then deploy the launcher and the complete `var/runtime/` together, including both WASM variants, build profiles, boot sets and download plans. Existing translated C can be reused for this change. Updating only the launcher or runtime JavaScript is insufficient; the browser rejects a widescreen launch with an older WASM profile.
+
 The default memory layout is `growing`: a 2 GiB guest address window, a separate fixed 64 MiB native runtime arena, and WASM memory committed as images, stacks and guest allocations need it. The guest heap begins at 64 MiB and can grow beyond the old compact build's 448 MiB heap limit. This is an address-space limit, not a promise that a device has enough memory for every map. Browser, compiled code, GPU, audio and worker memory are additional costs. Native runtime allocations fail cleanly if their fixed arena fills; they cannot grow into guest memory.
 
 The second command compiles and packages `var/runtime/wc3.wasm`, `build.json`, `runtime.json`, browser modules and project license notices. It also builds `wc3-compat.wasm` and `build-compat.json`: the same code for browsers without WebAssembly tail calls (Safari before 18.2, Chrome before 112, Firefox before 121), which the page picks by itself. Upload both WASM files and build profiles together; without the compatible module those browsers are asked to update.
@@ -155,7 +159,7 @@ The same command generates `var/runtime/download-plan-<language>.json` from your
 
 After the menu appears, the runtime fills its existing OPFS cache automatically. One background request downloads at most 1 MiB at a time and writes complete 256 KiB blocks directly to disk. Urgent game reads cancel the background request and hold it until they finish; the selected map and related match/campaign resources move forward in the plan. Completed blocks are reused on the next launch, and replaced file versions invalidate only their own cache entries. Browser caching reduces network stalls; it cannot remove CPU, shader compilation or simulation stalls.
 
-The selected edition, server maps and prepared campaign movies are cached. Original movie files (duplicates of the prepared videos) and startup intros are excluded. Downloading is fully automatic, without pause/resume controls for the player. **Game → Game data on this device** shows stored data; the existing manual preload before launch is optional. Closing the game stops the background work and flushes its progress. Data saver, storage shortage or repeated network errors pause only the optional download; network failures retry automatically after a cooldown. Browsers may deny persistent storage or evict it; a private browsing session may not support this cache. No entire archive or movie is buffered in JavaScript memory for the background download.
+The selected edition, server maps and prepared campaign movies are cached. Original movie files (duplicates of the prepared videos) and startup intros are excluded. Downloading is fully automatic, without pause/resume controls for the player. **Settings → Game data on this device** shows stored data; the existing manual preload before launch is optional. Closing the game stops the background work and flushes its progress. Data saver, storage shortage or repeated network errors pause only the optional download; network failures retry automatically after a cooldown. Browsers may deny persistent storage or evict it; a private browsing session may not support this cache. No entire archive or movie is buffered in JavaScript memory for the background download.
 
 Deploy the packaged runtime together with both `boot-*.json` and `download-plan-*.json`. A UI-only update does not install runtime changes. The local deployment helpers include these files and regenerate stale sets/plans before a full restart; this can be checked without contacting a VPS with `bash ./sync-vps.sh --prepare-only --dry-run`.
 
@@ -320,11 +324,12 @@ Groups use normalized error signatures and call sites; full logs, timestamps,
 browser versions and random session identifiers are not grouping keys. Filter
 by status, runtime build, browser, language or text, sort by report count or
 recent appearance, inspect individual reports, download logs, add notes, mark
-an issue resolved in a particular build, or merge duplicate groups. Reports
-received after resolution are flagged for review. An older client can still
-submit a report, so this flag alone is not proof of a regression and does not
-automatically reopen the issue. Counts describe submitted reports, not every
-failure experienced by every visitor.
+an issue resolved in a particular build, or merge duplicate groups. A new report
+automatically returns a Resolved or Unreproduced group to New, even from an older
+client build. Previous reports, notes and resolution details are retained;
+reports received after resolution remain flagged for review. Retrying the same
+incident does not reopen a group or increase its count. Counts describe submitted
+reports, not every failure experienced by every visitor.
 
 SQLite uses Python's standard library and is initialized lazily on the first
 report/admin Issues request. Local storage defaults to `var/issues/issues.sqlite3`;
@@ -400,6 +405,16 @@ Back up SQLite using its backup API, or stop the application and include any
 pending WAL data; copying only a live main database can miss recent records.
 Local activity databases under `var/` are ignored by Git. An abrupt process
 termination can lose the most recent unflushed 30 seconds of observations.
+
+The launcher chat keeps its last 50 messages (ready-made phrases and hosted-game
+announcements: nickname, colour, time) across restarts in `chat.json`, by
+default `var/chat/` next to the configured game directory. Set `WC3_CHAT_DIR` to
+choose another private directory, or to an empty string to keep the history in
+memory only. The supplied Compose file uses the dedicated writable `chat_data`
+volume at `/app/var/chat`; the next `docker compose up -d --build` attaches it
+(an older deployment without it keeps chatting, with the history in memory).
+The history is cleared every Monday at 00:00 Moscow time (UTC+3), also in open
+pages; there is nothing to back up or prune by hand.
 
 On the Linux VPS, CPU and RAM statistics describe the machine, not just the Python process or a Docker memory/CPU quota. The supplied Compose file mounts only `/proc/1/net/dev` read-only at `/run/host-net-dev`, selected by `WC3_HOST_NET_DEV`, to include host network traffic such as Caddy HTTPS. Loopback, Docker bridges and veth interfaces are excluded to avoid duplicated traffic. Rates are shown separately for each remaining interface; they are not percentages of the VPS provider's bandwidth allowance. Disk space is measured on the filesystem containing `var/game`, not by summing the sizes of game files. No Docker socket, privileged mode or host PID/network namespace is used.
 

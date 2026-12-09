@@ -52,17 +52,13 @@ function metadataFrame(bytes, i, header) {
   return header.layer === 3 && (['Xing', 'Info'].includes(tag(i + 4 + side)) || tag(i + 36) === 'VBRI');
 }
 
-// {layer, version, rate, channels, samplesPerFrame, frames, samples, seconds,
-// firstFrame} or null. countFrames:false only identifies the stream.
-export function mpegAudioInfo(bytes, {countFrames = true} = {}) {
+function firstFrame(bytes) {
   const start = id3v2End(bytes), limit = Math.min(bytes.length, start + FIRST_FRAME_WINDOW);
-  let first = -1, header = null;
-  for (let i = start; i < limit && first < 0; i++) if (bytes[i] === 0xff && (header = confirmed(bytes, i))) first = i;
-  if (first < 0) return null;
-  const info = {layer: header.layer, version: header.version, rate: header.rate, channels: header.channels,
-    samplesPerFrame: header.samples, firstFrame: first, frames: 0, samples: 0, seconds: 0};
-  if (!countFrames) return info;
-  let frames = 0;
+  for (let i = start; i < limit; i++) if (bytes[i] === 0xff) { const header = confirmed(bytes, i); if (header) return {first: i, header}; }
+  return null;
+}
+// Every audio frame of the stream from the first one: onFrame(offset, length).
+function walkFrames(bytes, first, header, onFrame) {
   for (let i = first; i + 4 <= bytes.length;) {
     let current = frameHeader(bytes, i);
     if (!sameStream(header, current) || i + current.length > bytes.length) {
@@ -73,10 +69,36 @@ export function mpegAudioInfo(bytes, {countFrames = true} = {}) {
       if (next < 0) break;
       i = next; current = frameHeader(bytes, i);
     }
-    if (!(i === first && metadataFrame(bytes, i, current))) frames++;
+    if (!(i === first && metadataFrame(bytes, i, current))) onFrame(i, current.length);
     i += current.length;
   }
+}
+const describe = (first, header) => ({layer: header.layer, version: header.version, rate: header.rate, channels: header.channels,
+  samplesPerFrame: header.samples, firstFrame: first, frames: 0, samples: 0, seconds: 0});
+
+// {layer, version, rate, channels, samplesPerFrame, frames, samples, seconds,
+// firstFrame} or null. countFrames:false only identifies the stream.
+export function mpegAudioInfo(bytes, {countFrames = true} = {}) {
+  const found = firstFrame(bytes);
+  if (!found) return null;
+  const {first, header} = found, info = describe(first, header);
+  if (!countFrames) return info;
+  let frames = 0;
+  walkFrames(bytes, first, header, () => frames++);
   return Object.assign(info, {frames, samples: frames * header.samples, seconds: frames * header.samples / header.rate});
+}
+
+// The same facts and where each audio frame lies: offsets[i] is the start of
+// frame i and ends[i] its end. Tags and the Xing/VBRI frame are left out, so
+// any run of frames is a stream a browser can decode on its own.
+export function mpegAudioFrames(bytes) {
+  const found = firstFrame(bytes);
+  if (!found) return null;
+  const {first, header} = found, starts = [], ends = [];
+  walkFrames(bytes, first, header, (offset, length) => { starts.push(offset); ends.push(offset + length); });
+  const frames = starts.length;
+  return {info: Object.assign(describe(first, header), {frames, samples: frames * header.samples, seconds: frames * header.samples / header.rate}),
+    offsets: Uint32Array.from(starts), ends: Uint32Array.from(ends)};
 }
 
 // Miles' AIL_file_type values for MPEG audio (AILFILETYPE_MPEG_L1/L2/L3_AUDIO).

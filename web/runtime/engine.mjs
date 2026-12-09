@@ -42,6 +42,14 @@ export async function createRuntime({wasm, images, profile, log = () => {}, ...o
   }
   if (!instance.exports.wc3_link()) throw new GuestFault(`IAT link: ${host.nativeString(instance.exports.wc3_error_pointer())}`);
   log(`Linked ${modules.length} modules, ${instance.exports.wc3_function_count()} lifted entry points`);
+  const {width,height}=host.resolution;
+  if(width*3>height*4){
+    const game=modules.find(m=>m.name.toLowerCase()==='game.dll');
+    if(!game||profile.widescreen_version!==3||!instance.exports.wc3_widescreen_configure)
+      throw new GuestFault('Rebuild and deploy the widescreen runtime before selecting a wide aspect ratio');
+    instance.exports.wc3_widescreen_configure(game.base,width,height,host.resolve('wc3.dll','WidescreenClock'));
+    log(`Widescreen: ${width}×${height}, full-width HUD, original world strip and 4:3 vertical field of view (W3TrueWidescreen)`);
+  }
   let stage = 'linked';
   const prepareEntry=(name='war3.exe',budget=10000000)=>{
     const module=modules.find(m=>m.name.toLowerCase()===name.toLowerCase());

@@ -54,7 +54,7 @@ export function installMilesStreams(h,{state,add,audio,driver,fail,integer,panVa
     }
     return s.status;
   };
-  const releaseVoice=s=>{if(s.voice!==null){audio().releaseVoice(s.voice);s.voice=null;}};
+  const releaseVoice=s=>{state.invalidateCallback(s);if(s.voice!==null){audio().releaseVoice(s.voice);s.voice=null;}};
   const play=(s,offset=0)=>{
     releaseVoice(s);s.offset=offset;s.notified=false;
     if(s.loading){s.startWhenLoaded=true;s.status=4;return;}
@@ -65,7 +65,7 @@ export function installMilesStreams(h,{state,add,audio,driver,fail,integer,panVa
   // End-of-stream callbacks are delivered by the Miles service thread.
   const playing=(s,offset)=>{s.endsAt=performance.now()+Math.max(0,s.duration-offset)*1000*s.sourceRate/s.rate;state.watchPlayback();};
   state.streamWatch=()=>[...streams].map(id=>h.handles.get(id));
-  state.checkStreams=now=>{for(const id of [...streams]){const s=h.handles.get(id);if(s?.callback&&!s.notified&&s.status===4&&s.loopCount!==0&&now>=s.endsAt)status(id,s);}};
+  state.checkStreams=(now,checked=(s,check)=>check())=>{for(const id of [...streams]){const s=h.handles.get(id);if(s?.callback&&!s.notified&&s.status===4&&s.loopCount!==0&&now>=s.endsAt)checked(s,()=>status(id,s));}};
   const close=id=>{const s=stream(id);releaseVoice(s);if(s.buffer!==null)audio().deleteBuffer(s.buffer);s.closed=true;streams.delete(id);h.handles.delete(id);};
   state.closeStreams=dig=>{for(const id of [...streams])if(dig===undefined||stream(id).driver===dig)close(id);};
   state.updateStreamVolume=dig=>{for(const id of streams){const s=stream(id);if(s.driver===dig&&s.voice!==null)audio().setVolume(s.voice,s.volume/127*driver(dig).volume);}};
@@ -82,7 +82,11 @@ export function installMilesStreams(h,{state,add,audio,driver,fail,integer,panVa
     if(s.closed)return;
     if(!data)return unavailable(id,s,state.error||'unable to open');
     let buffer;
-    try{buffer=background&&audio().createEncodedBufferAsync?await audio().createEncodedBufferAsync(data):audio().createEncodedBuffer(data);}
+    // Speech also needs asynchronous decoding: the page's decoder can take
+    // longer than the synchronous audio RPC deadline on a busy/mobile browser.
+    // Music and ambience may be decoded a part at a time (audio-stream.mjs);
+    // speech is decoded whole, so it starts with its scene as before.
+    try{buffer=audio().createEncodedBufferAsync?await audio().createEncodedBufferAsync(data,{stream:background}):audio().createEncodedBuffer(data);}
     catch(error){return unavailable(id,s,error.message);}
     if(s.closed){audio().deleteBuffer(buffer);return;}
     const sourceRate=audio().bufferInfo(buffer,'sampleRate');
@@ -140,7 +144,7 @@ export function installMilesStreams(h,{state,add,audio,driver,fail,integer,panVa
   });
   add('AIL_auto_service_stream',2,([id,enabled])=>{integer('stream auto service',enabled,0,1);const s=stream(id),old=s.autoService;s.autoService=enabled;return old;});
   add('AIL_service_stream',2,([id])=>{status(id,stream(id));return 0;}); // Entire file is already decoded and buffered.
-  add('AIL_register_stream_callback',2,([id,callback])=>{const s=stream(id),old=s.callback;s.callback=callback;if(callback&&s.status===4)state.watchPlayback();return old;});
-  add('AIL_set_stream_user_data',3,([id,index,value])=>{integer('stream user data index',index,0,7);stream(id).userData[index]=value;});
-  add('AIL_stream_user_data',2,([id,index])=>{integer('stream user data index',index,0,7);return stream(id).userData[index];});
+  add('AIL_register_stream_callback',2,([id,callback])=>{const s=stream(id),old=s.callback;if(callback!==old)state.invalidateCallback(s);s.callback=callback;if(callback&&s.status===4)state.watchPlayback();return old;});
+  add('AIL_set_stream_user_data',3,([id,index,value])=>{integer('stream user data index',index,0,7);const s=stream(id);if(s.userData[index]!==value)state.invalidateCallback(s);s.userData[index]=value;});
+  add('AIL_stream_user_data',2,([id,index])=>{integer('stream user data index',index,0,7);return state.cancelledCallback(id)?0:stream(id).userData[index];});
 }

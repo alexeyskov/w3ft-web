@@ -19,10 +19,12 @@ from urllib.parse import quote
 from aiohttp import web
 
 from .admin import Admin
+from .chat import Chat
 from .compression import GzipCache, accepts_gzip, compressible
 from .geoip import GeoLanguage
 from .issues import IssueTracker
 from .maps import MapCatalog
+from .names import RULES as NAME_RULES
 from .presence import Presence
 from .activity import ActivityHistory
 from .relay import Relay
@@ -286,6 +288,11 @@ async def maps(request):
     return web.json_response(await asyncio.to_thread(request.app[STATE]["maps"].manifest))
 
 
+async def names(request):
+    """The nickname rules (name_filter.json), applied in the page as by the chat."""
+    return web.json_response(NAME_RULES, headers={"Cache-Control": "no-cache"})
+
+
 async def download_map(request):
     catalog = request.app[STATE]["maps"]
     identifier = request.match_info["id"]
@@ -383,7 +390,7 @@ async def headers(request, response):
 
 def create_app(*, game_dir=None, maps_dir=None, runtime_dir=None, report_path=None, web_dir=None,
                locales_dir=None, base_language="ru", geoip_path=None, presence_report=None, admin_password_hash=None,
-               issues_dir=None, activity_dir=None):
+               issues_dir=None, activity_dir=None, chat_dir=None):
     app = web.Application(client_max_size=1024 * 1024)
     game = Path(game_dir or ROOT / "var/game").absolute()
     runtime = Path(runtime_dir or ROOT / "var/runtime").absolute()
@@ -397,10 +404,14 @@ def create_app(*, game_dir=None, maps_dir=None, runtime_dir=None, report_path=No
     activity_path = os.environ.get("WC3_ACTIVITY_DIR", str(game.parent / "activity")) if activity_dir is None else activity_dir
     activity = ActivityHistory(presence, activity_path or None)
     relay.on_change = presence.changed
+    # The chat's last 50 messages (cleared weekly); empty: in memory only.
+    chat_path = os.environ.get("WC3_CHAT_DIR", str(game.parent / "chat")) if chat_dir is None else chat_dir
+    chat = Chat(relay=relay, directory=chat_path or None)
+    relay.on_game_closed = chat.game_closed  # an announcement goes when its game can no longer be joined
     geo = GeoLanguage(geoip_path or ROOT / "var/geoip/dbip-country-lite.csv.gz")
     app[STATE] = {"game": game, "maps": MapCatalog(maps_dir or default_maps_dir()),
                   "runtime": runtime, "report": Path(report_path or ROOT / "var/reports/game.json"),
-                  "relay": relay, "presence": presence, "admin": admin, "issues": issues, "activity": activity, "geo": geo, "gzip": GzipCache(), "asset_files": MapCatalog(game),
+                  "relay": relay, "presence": presence, "chat": chat, "admin": admin, "issues": issues, "activity": activity, "geo": geo, "gzip": GzipCache(), "asset_files": MapCatalog(game),
                   "locales": Path(locales_dir or ROOT / "var/locales").absolute(), "base_language": base_language,
                   "runtime_files": MapCatalog(runtime), "web_files": MapCatalog(web_dir or ROOT / "web")}
     app.on_response_prepare.append(headers)
@@ -411,11 +422,14 @@ def create_app(*, game_dir=None, maps_dir=None, runtime_dir=None, report_path=No
     app.on_shutdown.append(relay.shutdown)
     app.cleanup_ctx.append(relay.lifecycle)
     app.on_shutdown.append(presence.shutdown)
+    app.on_shutdown.append(chat.shutdown)
+    app.cleanup_ctx.append(chat.lifecycle)
     admin.install(app)
     issues.install(app, admin)
     activity.install(app, admin)
     app.router.add_get("/api/status", status)
     app.router.add_get("/api/maps", maps)
+    app.router.add_get("/api/names", names)
     app.router.add_get("/api/maps/{id}/download", download_map)
     app.router.add_get("/api/assets", assets)
     app.router.add_get("/api/assets/{id}", download_asset)
@@ -423,6 +437,7 @@ def create_app(*, game_dir=None, maps_dir=None, runtime_dir=None, report_path=No
     app.router.add_post("/api/lobbies", relay.create_lobby)
     app.router.add_get("/api/relay/{room}", relay.connect)
     app.router.add_get("/api/presence", presence.connect)
+    app.router.add_get("/api/chat", chat.connect)
     app.router.add_get("/api/locale", geo.handler)
     app.router.add_get("/runtime/{path:.*}", static_file)
     app.router.add_get("/{path:.*}", static_file)

@@ -1,0 +1,27 @@
+{
+  "about": "Nickname and announcement filter, shared by server/names.py and web/src/name-filter.mjs (GET /api/names). A text is offensive when one of its words (and runs of one- or two-letter words, joined: 'f u c k') in one of its folded forms contains a 'block' stem after the 'allow' words (in the same folded forms; '^': only at the start) are cut out of it. Forms: Cyrillic transliterated, digits read as letters (0→o, 3→e…), letters only; the same with kh/x→h, ph→f, ck/q→k; and Latin letters read as the Cyrillic ones they look like (cyka, xyu, nu3da). Each form is checked with repeats kept to two letters and squeezed to one.",
+  "cyrillic": {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo", "ж": "zh", "з": "z", "и": "i",
+    "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t",
+    "у": "u", "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch", "ъ": "", "ы": "y", "ь": "",
+    "э": "e", "ю": "yu", "я": "ya", "і": "i", "ї": "yi", "є": "ye", "ґ": "g", "ў": "u"
+  },
+  "digits": {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "6": "b", "7": "t", "8": "b", "@": "a", "$": "s", "!": "i"},
+  "folds": [["kh", "h"], ["x", "h"], ["ph", "f"], ["ck", "k"], ["q", "k"]],
+  "lookalikes": {"c": "с", "y": "у", "x": "х", "u": "и", "n": "п", "3": "з", "6": "б", "9": "я", "4": "ч", "0": "о"},
+  "allow": ["tsuka", "^asuka", "scunt", "shui", "chui", "chuy", "shuy", "fuku", "swank", "nazir", "nazim", "nazif", "nazia",
+            "leban", "pueblo", "dermot", "schmo", "debat", "rebat", "therapist", "shita", "shitz"],
+  "block": [
+    "hui", "huy", "huj", "huesos", "pizd", "pezd", "pzdc",
+    "ebat", "ebal", "eban", "eblan", "eblo", "ebuch", "ebash", "yoban", "yobnu", "yebat", "yeban", "zaeb", "uebok", "uebi", "uebat", "uyeb",
+    "dolboe", "dolboy", "dolbae", "dolbay",
+    "blyad", "blyat", "blya", "bljad", "bljat", "bliad", "bliat",
+    "suka", "cyka", "suchk", "suchar",
+    "pidor", "pidar", "pidr", "pedik", "pederas", "gandon", "gondon", "zalup", "mudak", "mudil", "mudoz", "mandav",
+    "shluh", "shlyuh", "shalav", "govn", "gavn", "dermo", "chmo", "chmyr", "zhop", "jopa", "debil", "dibil",
+    "fuck", "fuk", "fck", "fvck", "shit", "bitch", "biatch", "cunt", "asshole", "arsehol", "jackass", "dumbass",
+    "nigg", "fagg", "retard", "whore", "slut", "pussy", "bastard", "wank", "dickhead", "cocksuck", "motherf", "dildo",
+    "porn", "penis", "rapist", "jizz", "twat",
+    "hitler", "nazi", "siegheil", "zighail", "zigheil"
+  ]
+}

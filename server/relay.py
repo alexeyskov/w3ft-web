@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import itertools
+import logging
 import re
 import secrets
 import time
@@ -25,7 +26,9 @@ from urllib.parse import urlsplit
 
 from aiohttp import WSMsgType, web
 
-from .matches import MatchTracker
+from .matches import MatchTracker, ends_lan_game
+
+log = logging.getLogger(__name__)
 
 HEARTBEAT = 255  # no peer has this ID: old servers forward such a frame to nobody
 
@@ -66,6 +69,9 @@ class Relay:
         self.pending_announcements: set[asyncio.Task] = set()
         self.presence_tokens: dict[str, web.WebSocketResponse] = {}
         self.on_change = None
+        # on_game_closed(socket, reason): the LAN game hosted on that connection
+        # can no longer be joined (started, cancelled, session over, left).
+        self.on_game_closed = None
         for number in range(1, shared_lobbies + 1):
             self.rooms[self.shared_key(number)] = self.shared_room(number, permanent=True)
 
@@ -112,6 +118,17 @@ class Relay:
     def changed(self):
         if self.on_change is not None:
             self.on_change()
+
+    def game_closed(self, socket, frame=None):
+        """Only reads the frame, after it is forwarded; never stops the relay."""
+        if self.on_game_closed is None:
+            return
+        reason = 'left' if frame is None else ends_lan_game(frame)
+        if reason is not None:
+            try:
+                self.on_game_closed(socket, reason)
+            except Exception:
+                log.warning("LAN game end handler failed; the relay is unaffected", exc_info=True)
 
     def has_presence_token(self, token):
         socket = self.presence_tokens.get(token)
@@ -268,6 +285,7 @@ class Relay:
                         # guests (a LAN game against AI). Never forward this.
                         if room.matches.observe(peer_id, destination, memoryview(message.data)[1:], now):
                             self.changed()
+                        self.game_closed(socket, memoryview(message.data)[1:])
                         continue
                     packet = bytes([peer_id]) + message.data[1:]
                     targets = [p for i, p in room.peers.items()
@@ -277,6 +295,7 @@ class Relay:
                     if (targets or destination == 0) and room.matches.observe(peer_id, destination, memoryview(message.data)[1:], now):
                         self.changed()
                     await asyncio.gather(*(self.send(p, packet=packet) for p in targets))
+                    self.game_closed(socket, memoryview(packet)[1:])
                 elif message.type == WSMsgType.TEXT:
                     await socket.close(code=1003, message=b"Game transport accepts binary frames only")
                     break
@@ -287,6 +306,7 @@ class Relay:
                 watchdog.cancel()
             self.presence_tokens.pop(token, None)
             room.peers.pop(peer_id, None)
+            self.game_closed(socket)
             room.matches.disconnect(peer_id)
             if not room.peers and not room.permanent:
                 if room.shared or room.name is not None:

@@ -59,6 +59,9 @@ DIRECT_GUEST_CALL = re.compile(r"PUSH32\((0x[0-9a-f]+u)\); sub_([0-9a-f]{8})\(c\
 _local_spec = importlib.util.spec_from_file_location("wc3_local_regs", ROOT / "tools/local_regs.py")
 _local_regs = importlib.util.module_from_spec(_local_spec)
 _local_spec.loader.exec_module(_local_regs)
+_wide_spec = importlib.util.spec_from_file_location("wc3_widescreen", ROOT / "tools/widescreen.py")
+_widescreen = importlib.util.module_from_spec(_wide_spec)
+_wide_spec.loader.exec_module(_widescreen)
 
 
 # Warcraft III 1.26 refuses LAN maps over 8 MiB ("Слишком большой размер
@@ -90,6 +93,25 @@ def map_size_source(text, image_base, offsets):
         text, found = pattern.subn(rf"\g<1>0x{MAP_SIZE_LIMIT:x}u,", text)
         count += found
     return text, count
+
+
+# JASS Player(i) in 1.26 reads the game's players[i] without a bounds check
+# (game.dll+0x3a1650). Maps made for 1.29+, which has 24 player slots, call
+# Player(20): 1.26 takes the neighbouring field (12) for a player object and
+# faults on the null page, on Windows as here (SurvivalChaos 3.9p
+# "compatible"). Above slot 15 the native now gets no player object and
+# returns null, as for a player that does not exist; slots 0-15 are unchanged.
+PLAYER_SLOT_CHECKS = {
+    "6d21bd9a0f9fbc8446f455c9e89ac994fed68174426fe608fcb9baefd4dec53c": 0x3bbb47,  # Player: mov esi, eax
+}
+PLAYER_SLOT_VERSION = 1
+
+
+def player_slot_source(text, image_base, offset):
+    """Return null from JASS Player(i) for i above 15 (unsigned)."""
+    # [esp]: the saved esi, [esp+4]: the native's return address, [esp+8]: i.
+    pattern = re.compile(rf"(/\* {image_base + offset:08x}  mov esi, eax \*/\n[ \t]*)c->esi = \(uint32_t\)\(c->eax\);")
+    return pattern.subn(r"\g<1>c->esi = MR32(c->esp+0x8u) > 15u ? 0u : (uint32_t)(c->eax);", text)
 
 
 def fence_shared_publications(text):
@@ -427,9 +449,13 @@ def build(args):
     compiler = sdk / "bin/clang"
     version = subprocess.run([str(compiler), "--version"], check=True, capture_output=True, text=True).stdout
     modules = module_inputs(args.module_dirs)
+    wide_modules = {module['name']: int(module['report']['image_base'], 16) for module in modules
+                    if module['report'].get('sha256') == _widescreen.GAME_HASH}
     callees = virtual_callees(source for module in modules for source in module['sources'])
     map_size = {module['name']: (int(module['report']['image_base'], 16), MAP_SIZE_CHECKS[module['report']['sha256']])
                 for module in modules if module['report'].get('sha256') in MAP_SIZE_CHECKS}
+    player_slot = {module['name']: (int(module['report']['image_base'], 16), PLAYER_SLOT_CHECKS[module['report']['sha256']])
+                   for module in modules if module['report'].get('sha256') in PLAYER_SLOT_CHECKS}
     layout_name = getattr(args, "memory_layout", "legacy")
     layout = memory_layout(layout_name, modules)
     output = args.output.resolve()
@@ -462,16 +488,20 @@ def build(args):
         include_hash = digest(include / "decls.h") if include else ""
         text = None
         transforms = {'local_register_functions': 0, 'self_call_loops': 0, 'inlined_wrappers': 0,
-                      'shared_publications': 0, 'map_size_checks': 0}
+                      'shared_publications': 0, 'map_size_checks': 0, 'player_slot_checks': 0, 'widescreen_sites': 0}
         if include:
             text = source.read_text()
             if module in map_size:
                 text, transforms['map_size_checks'] = map_size_source(text, *map_size[module])
+            if module in player_slot:
+                text, transforms['player_slot_checks'] = player_slot_source(text, *player_slot[module])
             text, transforms['shared_publications'] = fence_shared_publications(text)
             text, transforms['inlined_wrappers'] = inline_virtual_wrappers(text, callees)
             text, transforms['self_call_loops'] = self_call_source(text)
             if configuration['local_registers']:
                 text, transforms['local_register_functions'] = local_register_source(text)
+            if module in wide_modules:
+                text, transforms['widescreen_sites'] = _widescreen.transform(text, wide_modules[module])
             if variant == "compat":
                 text, _ = trampoline_source(text, str(source))
         # An inlined visitor can live in another shard. Hash the actual input
@@ -514,6 +544,14 @@ def build(args):
         if found != len(offsets):
             raise RuntimeError(f"Found {found} of {len(offsets)} map-size comparisons in {name}; "
                                "the lifted code does not match the known game.dll")
+    for name in player_slot:
+        found = sum(item['player_slot_checks'] for item in objects if item['module'] == name)
+        if found != 1:
+            raise RuntimeError(f"Found {found} JASS Player(i) slot loads in {name}; the lifted code does not match the known game.dll")
+    for name in wide_modules:
+        found = sum(item['widescreen_sites'] for item in objects if item['module'] == name)
+        if found != _widescreen.EXPECTED:
+            raise RuntimeError(f'Found {found} of {_widescreen.EXPECTED} widescreen sites; rebuild the known game.dll')
     if args.objects_only:
         return {"objects": len(objects), "cached_objects": sum(item["cached"] for item in objects),
                 "linked": False, "playable": False}
@@ -523,7 +561,7 @@ def build(args):
         raise RuntimeError("Runtime headers changed during compilation; rerun to rebuild affected objects")
     registry = output / "registry.c"
     registry.write_text(registry_source(modules))
-    for source in [ROOT / "runtime/cpu.c", ROOT / "runtime/pe.c", ROOT / "runtime/runtime.c", registry]:
+    for source in [ROOT / "runtime/cpu.c", ROOT / "runtime/pe.c", ROOT / "runtime/runtime.c", ROOT / "runtime/widescreen.c", registry]:
         objects.append(compile_source(source, "runtime"))
     if {str(path): digest(path) for path in headers} != original_header_hashes:
         raise RuntimeError("Runtime headers changed during final compilation; rerun")
@@ -556,8 +594,11 @@ def build(args):
     result = {
         "schema": 1, "artifact": names["artifact"], "variant": variant, "features": features,
         "shared_publication_version": SHARED_PUBLICATION_VERSION,
+        "widescreen_version": _widescreen.VERSION if wide_modules else 0,
         # The largest map a LAN game hosts or joins (see MAP_SIZE_CHECKS).
         "map_size_limit": MAP_SIZE_LIMIT if map_size else 0x800000, "map_size_version": MAP_SIZE_VERSION,
+        # JASS Player(i) above slot 15 returns null (see PLAYER_SLOT_CHECKS).
+        "player_slot_version": PLAYER_SLOT_VERSION if player_slot else 0,
         "sha256": digest(wasm), "bytes": wasm.stat().st_size,
         "configuration": configuration, "link_flags": link_flags, "runtime_headers": original_header_hashes,
         "memory": {"import": "env.memory", "shared": True, "initial_pages": 1024,
@@ -579,7 +620,7 @@ def build(args):
                     for module in modules],
         "sources": [{key: value for key, value in item.items() if key not in ("path", "cached", "module")} for item in objects],
         "optimizations": {key: sum(item[key] for item in objects) for key in (
-            'local_register_functions', 'self_call_loops', 'inlined_wrappers', 'shared_publications', 'map_size_checks')},
+            'local_register_functions', 'self_call_loops', 'inlined_wrappers', 'shared_publications', 'map_size_checks', 'player_slot_checks', 'widescreen_sites')},
         "strict_memory": bool(getattr(args, "strict_memory", False)),
         "wasm_built": True, "playable": False, "campaign_verified": False, "multiplayer_verified": False,
         "elapsed_seconds": round(time.monotonic() - started, 2),

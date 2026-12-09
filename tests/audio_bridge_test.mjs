@@ -53,21 +53,31 @@ test('audio RPC waits for main PCMPlayer and preserves loop/pause/stop state acr
   await dispatcher.destroy();
 });
 
-test('timed out RPC cancels a queued command and reports guest call context',()=>{
+test('timed out RPC retires its mailbox; late replies cannot corrupt later commands',()=>{
   let message;const proxy=new WorkerAudio({post:value=>message=value,wait:()=> 'timed-out',timeout:1,trace:()=>[{name:'audio-call'}]});
   assert.throws(()=>proxy.createBuffer({data:new Uint8Array([128]),format:'u8',channels:1,sampleRate:8000}),error=>{
     assert.match(error.message,/timed out/);assert.equal(error.details.operation,'createBuffer');assert.equal(error.details.guestTrace[0].name,'audio-call');return true;
   });
   const dispatcher=new AudioDispatcher({createBuffer(){assert.fail('cancelled request must not allocate audio');}});
   assert.deepEqual(dispatcher.handle(message),{ok:false,cancelled:true});
-  assert.throws(()=>proxy.getPosition(1),/unavailable after a timeout/);
+  const old=message;
+  const working=new AudioDispatcher(new PCMPlayer({context:new AudioContext()}));
+  proxy.post=message=>{
+    assert.notEqual(message.control,old.control);
+    assert.deepEqual(dispatcher.handle(old),{ok:false,cancelled:true});
+    working.handle(message);
+  };
+  const buffer=proxy.createBuffer({data:new Uint8Array([128]),format:'u8',channels:1,sampleRate:8000});
+  const voice=proxy.play(buffer);assert.equal(proxy.getState(voice),'playing');
+  proxy.releaseVoice(voice);proxy.deleteBuffer(buffer);
 });
 
 test('main-thread WebAudio failure is acknowledged before a voice is returned',()=>{
-  const context=new AudioContext();context.state='suspended';const player=new PCMPlayer({context}),dispatcher=new AudioDispatcher(player);
+  const context=new AudioContext(),player=new PCMPlayer({context}),dispatcher=new AudioDispatcher(player);
   const proxy=new WorkerAudio({post:message=>dispatcher.handle(message)});
   const buffer=proxy.createBuffer({data:new Uint8Array([128]),format:'u8',channels:1,sampleRate:8000});
-  assert.throws(()=>proxy.play(buffer),error=>{assert.match(error.message,/unlocked/);assert.equal(error.details.operation,'play');return true;});
+  context.state='closed';
+  assert.throws(()=>proxy.play(buffer),error=>{assert.match(error.message,/closed/);assert.equal(error.details.operation,'play');return true;});
   assert.equal(proxy.voices.size,0);assert.equal(dispatcher.voices.size,0);proxy.deleteBuffer(buffer);
 });
 
@@ -84,6 +94,33 @@ test('a long decode does not stop the worker: other audio requests are answered 
   assert.equal(audio.bufferInfo(track,'duration'),1);assert.equal(audio.bufferInfo(track,'numberOfChannels'),2);
   context.decodeAudioData=()=>Promise.reject(new Error('Unable to decode audio data'));
   await assert.rejects(audio.createEncodedBufferAsync(new Uint8Array([9])),/createEncodedBuffer: Unable to decode audio data$/);
-  assert.equal(audio.failed,false,'one failed decode leaves the bridge working');
+  assert.ok(audio.play(effect)>0,'one failed decode leaves the bridge working');
   await dispatcher.destroy();
+});
+
+test('phone interruption allows voices to queue and resume on the AudioContext clock',async()=>{
+  for(const state of ['interrupted','suspended']){
+    const context=new AudioContext(),player=new PCMPlayer({context}),dispatcher=new AudioDispatcher(player);
+    const proxy=new WorkerAudio({post:m=>dispatcher.handle(m)});
+    const buffer=proxy.createBuffer({data:new Uint8Array(8000).fill(128),format:'u8',channels:1,sampleRate:8000});
+    context.currentTime=12;context.state=state;
+    const voice=proxy.play(buffer,{loop:true,offset:.25});
+    assert.equal(proxy.getState(voice),'playing');assert.equal(proxy.getPosition(voice),.25);
+    context.resume=()=>Promise.reject(Error('another gesture needed'));
+    player.resumeContext();await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(proxy.getPosition(voice),.25,'a denied resume must neither crash nor advance playback');
+    context.resume=async()=>{context.state='running';};player.resumeContext();
+    context.currentTime=12.5;assert.equal(proxy.getPosition(voice),.75);
+    proxy.releaseVoice(voice);proxy.deleteBuffer(buffer);await dispatcher.destroy();
+  }
+});
+
+test('timeout during WebAudio allocation frees the unacknowledged voice',()=>{
+  const player=new PCMPlayer({context:new AudioContext()}),dispatcher=new AudioDispatcher(player);
+  const buffer=player.createBuffer({data:new Uint8Array([128]),format:'u8',channels:1,sampleRate:8000});dispatcher.buffers.set(1,buffer);
+  const control=new SharedArrayBuffer(4112),play=player.play.bind(player);
+  player.play=(...args)=>{const result=play(...args);Atomics.store(new Int32Array(control,0,1),0,-2);return result;};
+  assert.deepEqual(dispatcher.handle({method:'play',id:1,bufferId:1,control}),{ok:false,cancelled:true});
+  assert.equal(dispatcher.voices.size,0);assert.equal(player.voices.size,0);
+  player.deleteBuffer(buffer);
 });

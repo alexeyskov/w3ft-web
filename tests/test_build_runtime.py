@@ -47,6 +47,30 @@ class MapSizeTests(unittest.TestCase):
         self.assertEqual(found, 3)
 
 
+class PlayerSlotTests(unittest.TestCase):
+    GAME = "6d21bd9a0f9fbc8446f455c9e89ac994fed68174426fe608fcb9baefd4dec53c"
+
+    def test_player_above_slot_15_gets_no_player_object(self):
+        block = ("    /* {0:08x}  mov esi, eax */\n    c->esi = (uint32_t)(c->eax);\n")
+        offset = builder.PLAYER_SLOT_CHECKS[self.GAME]
+        source = block.format(0x02000000 + offset) + block.format(0x02000000 + offset + 0x40)
+        patched, count = builder.player_slot_source(source, 0x02000000, offset)
+        self.assertEqual(count, 1)
+        self.assertIn("c->esi = MR32(c->esp+0x8u) > 15u ? 0u : (uint32_t)(c->eax);", patched)
+        self.assertIn(block.format(0x02000000 + offset + 0x40), patched, "only the Player native changes")
+        self.assertEqual(builder.player_slot_source(patched, 0x02000000, offset), (patched, 0))
+
+    @unittest.skipUnless((ROOT / "var/lift-compact/game/report.json").is_file(), "Lifted game.dll required")
+    def test_the_slot_load_is_found_once_in_the_lifted_game(self):
+        report = json.loads((ROOT / "var/lift-compact/game/report.json").read_text())
+        if report.get("sha256") != self.GAME:
+            self.skipTest("Another game.dll")
+        base = int(report["image_base"], 16)
+        found = sum(builder.player_slot_source(path.read_text(), base, builder.PLAYER_SLOT_CHECKS[self.GAME])[1]
+                    for path in sorted((ROOT / "var/lift-compact/game").glob("shard_*.c")))
+        self.assertEqual(found, 1)
+
+
 @unittest.skipUnless(fixture.HAVE_DEPS, "Lifter dependencies required")
 class BuildInputTests(unittest.TestCase):
     @unittest.skipUnless(SDK, "Local WASI SDK required")

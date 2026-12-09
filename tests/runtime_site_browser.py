@@ -98,8 +98,12 @@ def main(url,output,resolution='1024x768',mute=False,engine='chromium',tail_call
                 page.set_input_files('#import-maps',str(user_map))
                 wait("document.querySelectorAll('#map-list .map-row').length===1")
             page.locator('#tab-game').click()
+            width,height=map(int,resolution.split('x'))
+            aspect='16:9' if width*9==height*16 else '16:10' if width*10==height*16 else '4:3'
+            page.locator(f'input[name="aspect-ratio"][value="{aspect}"]').check()
             page.locator('#resolution').select_option(resolution)
             page.locator('#audio-enabled').set_checked(not mute)
+            page.locator('#tab-play').click()
             page.locator('#launch').click()
             if autoplay_denied:
                 wait("siteReport||document.querySelector('.cinematic-prompt')")
@@ -155,21 +159,24 @@ def main(url,output,resolution='1024x768',mute=False,engine='chromium',tail_call
             assert data[:8]==b'\x89PNG\r\n\x1a\n' and struct.unpack('>II',data[16:24])==(width,height),'The screenshot is not a PNG of the frame'
             assert not page.evaluate('siteReport'),'Runtime stopped after Print Screen'
             canvas=page.locator('#diagnostic-canvas');canvas.scroll_into_view_if_needed();bounds=canvas.bounding_box()
-            assert abs(bounds['width']/bounds['height']-4/3)<.002,'Wrong game aspect ratio'
+            assert abs(bounds['width']/bounds['height']-width/height)<.002,'Wrong game aspect ratio'
             frame=page.evaluate("Number(document.getElementById('diagnostic-canvas').dataset.frames)")
             # Click the original One Player button through the actual page
             # layout, holding the button across guest polling frames.
+            ui_width=.6*width/height
+            menu_x=(875/1024*.8+ui_width-.8)/ui_width
             if page.evaluate("document.pointerLockElement?.id === 'diagnostic-canvas'"):
                 # Pointer Lock moves the game cursor relatively and stops it at
                 # the canvas edges: park it in the corner, then move by offset.
                 page.mouse.move(-20000,-20000)
-                page.mouse.move(-20000+bounds['width']*875/1024,-20000+bounds['height']*180/768)
-            else:page.mouse.move(bounds['x']+bounds['width']*875/1024,bounds['y']+bounds['height']*180/768)
+                page.mouse.move(-20000+bounds['width']*menu_x,-20000+bounds['height']*180/768)
+            else:page.mouse.move(bounds['x']+bounds['width']*menu_x,bounds['y']+bounds['height']*180/768)
             wait(f"siteReport||Number(document.getElementById('diagnostic-canvas').dataset.frames)>={frame+2}")
             page.mouse.down()
             wait(f"siteReport||Number(document.getElementById('diagnostic-canvas').dataset.frames)>={frame+4}")
             page.mouse.up()
             wait(f"siteReport||Number(document.getElementById('diagnostic-canvas').dataset.frames)>={frame+20}")
+            page.wait_for_timeout(2500)  # native menu transition uses wall-clock time
             assert not page.evaluate('siteReport'),'Runtime stopped during menu input'
             canvas.screenshot(path=str(output/'one-player.png'))
             assert page.locator('#launch').is_disabled(),'A second runtime must not start'
@@ -206,7 +213,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url',default='http://127.0.0.1:8080')
     parser.add_argument('--output',type=Path,default=Path('var/reports/site-launch'))
-    parser.add_argument('--resolution',choices=['800x600','1024x768','1152x864','1280x960','1400x1050','1600x1200','1920x1440','2048x1536'],default='1024x768')
+    parser.add_argument('--resolution',choices=['800x600','1024x768','1152x864','1280x960','1400x1050','1600x1200','1920x1440','2048x1536','960x540','1280x720','1600x900','1920x1080','2560x1440','3200x1800','3840x2160','960x600','1280x800','1440x900','1600x1000','1680x1050','1920x1200','2560x1600','2880x1800','3072x1920','3840x2400'],default='1024x768')
     parser.add_argument('--mute',action='store_true')
     parser.add_argument('--browser',choices=['chromium','firefox','webkit'],default='chromium')
     parser.add_argument('--no-tail-calls',action='store_true',help='a browser without WebAssembly tail calls: the compatible build')

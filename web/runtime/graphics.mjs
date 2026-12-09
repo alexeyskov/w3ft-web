@@ -341,21 +341,33 @@ export class FixedFunctionGL {
     this.backbuffer=gl.createFramebuffer();this.backColor=gl.createRenderbuffer();this.backDepth=gl.createRenderbuffer();
     this._resizeBackbuffer();
     const compile=(type,source)=>{const shader=gl.createShader(type);if(!shader)throw new GraphicsError('compileShader','allocation failed');gl.shaderSource(shader,source);gl.compileShader(shader);if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS)){const log=gl.getShaderInfoLog(shader);gl.deleteShader(shader);throw new GraphicsError('compileShader',log||'unknown compiler failure');}return shader;};
-    const vertex=compile(gl.VERTEX_SHADER,VERTEX),attributeNames=ATTRIBUTES.map(a=>a.kind);
+    const attributeNames=ATTRIBUTES.map(a=>a.kind);
     const uniformNames=['modelview','projection','textureMatrix','texture','textured','texenv','texformat','textureWrap','textureFilters','textureBorder','textureMaxMip','alphaTest','alphaFunc','alphaRef','fogEnabled','fogMode','fogDensity','fogStart','fogEnd','fogColor','flat','lighting','normalMatrix','light',...['textureMatrix','texture','textured','texenv','texformat','textureWrap','textureFilters','textureBorder','textureMaxMip'].map(n=>n+'1')];
     const link=native=>{
-      const fragment=compile(gl.FRAGMENT_SHADER,fragmentShader(native)),program=gl.createProgram();
+      let vertex,fragment,program;
+      try{
+      vertex=compile(gl.VERTEX_SHADER,VERTEX);fragment=compile(gl.FRAGMENT_SHADER,fragmentShader(native));program=gl.createProgram();
+      if(!program)throw new GraphicsError('linkProgram','allocation failed');
       gl.attachShader(program,vertex);gl.attachShader(program,fragment);
       // Both programs share a VAO, including constant attributes. Fix locations
       // before linking so a program switch cannot reinterpret existing arrays.
       attributeNames.forEach((name,index)=>gl.bindAttribLocation(program,index,`a_${name}`));
-      gl.linkProgram(program);gl.deleteShader(fragment);
-      if(!gl.getProgramParameter(program,gl.LINK_STATUS)){const log=gl.getProgramInfoLog(program);gl.deleteProgram(program);throw new GraphicsError('linkProgram',log||'unknown linker failure');}
+      gl.linkProgram(program);
+      if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new GraphicsError('linkProgram',`${native?'native':'border'} sampler: ${gl.getProgramInfoLog(program)||'unknown linker failure'} (${gl.getParameter(gl.RENDERER)}; contextLost=${gl.isContextLost()})`);
       // Uniform values are program state: each program keeps its own cache.
       return{program,uniforms:Object.fromEntries(uniformNames.map(name=>[name,gl.getUniformLocation(program,`u_${name}`)])),cache:Object.create(null)};
+      }catch(error){if(program)gl.deleteProgram(program);throw error;}
+      finally{if(vertex)gl.deleteShader(vertex);if(fragment)gl.deleteShader(fragment);}
     };
-    this.borderProgram=link(false);this.nativeProgram=nativeTextureShader?link(true):null;gl.deleteShader(vertex);
-    this.program=this.borderProgram.program;this.uniforms=this.borderProgram.uniforms;this.uniformCache=this.borderProgram.cache;this.currentProgram=null;
+    // Warcraft's driver-compatible texture modes normally need only the small
+    // native sampler. Compiling the large software-border shader at startup
+    // needlessly fails on some mobile drivers. Build it only for a real border
+    // draw; never silently replace border semantics with clamp-to-edge.
+    this.linkProgram=link;
+    this.nativeProgram=nativeTextureShader?link(true):null;
+    this.borderProgram=nativeTextureShader?null:link(false);
+    const initial=this.nativeProgram||this.borderProgram;
+    this.program=initial.program;this.uniforms=initial.uniforms;this.uniformCache=initial.cache;this.currentProgram=null;
     this.attributes=Object.fromEntries(attributeNames.map((name,index)=>[name,index]));
     // One streaming vertex buffer receives all client arrays of a draw in a
     // single upload; attribute pointers select the original guest layouts.
@@ -410,6 +422,19 @@ export class FixedFunctionGL {
   clearColor(r,g,b,a){this._alive();finite('clearColor',[r,g,b,a]);if(!this._same('clearColor',[r,g,b,a]))this.gl.clearColor(r,g,b,a);}
   clearDepth(value){finite('clearDepth',[value]);if(this.glState.clearDepth!==value){this.glState.clearDepth=value;this.gl.clearDepth(value);}}
   clear(mask){this._alive();if(mask&~(GL.COLOR_BUFFER_BIT|GL.DEPTH_BUFFER_BIT))unsupported('clear mask',mask);this.gl.clear(mask);this._check('clear');}
+  consoleClock(enabled){this.clockStretched=enabled;}
+  _projection(){
+    const source=this._matrix(GL.PROJECTION);
+    if(!this.clockStretched)return source;
+    const scale=Math.max(1,this.bufferWidth/(this.bufferHeight*4/3)),cache=this.clockProjection;
+    if(cache?.source===source&&cache.scale===scale)return cache.matrix;
+    // The clock/top-bar ornament is one 3D model authored in the old 0.8-wide
+    // space. Stretch only its draws from the left edge: x'=k*x+(k-1)*w.
+    // Logical OpenGL matrices, their stacks and all other draws stay intact.
+    const matrix=source.slice();
+    for(let i=0;i<16;i+=4)matrix[i]=scale*source[i]+(scale-1)*source[i+3];
+    this.clockProjection={source,scale,matrix};return matrix;
+  }
   fillRect(left,top,right,bottom,color){
     // GDI uses the display surface independently of the WGL context lifetime.
     if(this.gl.isContextLost())throw new GraphicsError('GDI FillRect','WebGL context lost');if(right<=left||bottom<=top)return;
@@ -790,6 +815,7 @@ export class FixedFunctionGL {
       for(const wrap of [texture.wrapS,texture.wrapT])if(wrap===GL.CLAMP_TO_BORDER||(wrap===GL.CLAMP&&!this.legacyClampToEdge))native=false;
     }
     this.nativeProgramActive=native;
+    if(!native&&!this.borderProgram)this.borderProgram=this.linkProgram(false);
     const selected=native?this.nativeProgram:this.borderProgram,gl=this.gl;
     if(this.currentProgram!==selected){gl.useProgram(selected.program);this.currentProgram=selected;}
     this.program=selected.program;this.uniforms=selected.uniforms;this.uniformCache=selected.cache;
@@ -826,11 +852,11 @@ export class FixedFunctionGL {
     if(this.capture&&this.capture.length<512){
       floats??=this._floatAttributes(attributes,vertexCount);
       this.capture.push({vertices:vertexCount,positions:Array.from((floats.positions||[]).slice(0,12)),colors:Array.from((floats.colors||this.currentColor).slice(0,16)),units,
-        lighting:this.lighting.enabled,colorMaterial:this.lighting.colorMaterial,modelview:Array.from(this._matrix(GL.MODELVIEW)),projection:Array.from(this._matrix(GL.PROJECTION)),
+        lighting:this.lighting.enabled,colorMaterial:this.lighting.colorMaterial,modelview:Array.from(this._matrix(GL.MODELVIEW)),projection:Array.from(this._projection()),
         blend:gl.isEnabled(gl.BLEND),blendFactors:[gl.getParameter(gl.BLEND_SRC_RGB),gl.getParameter(gl.BLEND_DST_RGB)],alphaTest:this.alphaTest,alphaFunction:this.alphaFunction,alphaRef:this.alphaReference});
     }
     this._uploadAttributes(attributes,vertexCount,generated);
-    this._uniformMatrix('modelview',this._matrix(GL.MODELVIEW));this._uniformMatrix('projection',this._matrix(GL.PROJECTION));
+    this._uniformMatrix('modelview',this._matrix(GL.MODELVIEW));this._uniformMatrix('projection',this._projection());
     this._uniform1i('lighting',this.lighting.enabled?1:0);if(this.lighting.enabled)this._lightingUniforms();
     this._uniform1i('alphaTest',this.alphaTest?1:0);this._uniform1i('alphaFunc',this.alphaFunction);this._uniform1f('alphaRef',this.alphaReference);
     this._uniform1i('fogEnabled',this.fog.enabled?1:0);this._uniform1i('fogMode',this.fog.mode);this._uniform1f('fogDensity',this.fog.density);
@@ -929,5 +955,5 @@ export class FixedFunctionGL {
   }
   stats(){return{frames:this.frames,draws:this.draws,perspectiveDraws:this.perspectiveDraws,textures:this.textures.size,width:this.bufferWidth,height:this.bufferHeight,errorChecks:this.errorChecks,debugChecks:this.debugChecks,legacyClampToEdge:this.legacyClampToEdge,nativeTextureShader:this.nativeTextureShader,nativeDraws:this.nativeDraws,borderDraws:this.borderDraws};}
   unsupported(operation,...args){throw new GraphicsError(operation,`not implemented (${args.join(', ')})`);}
-  destroy(){if(this.destroyed)return;for(const texture of this.textures.values())this.gl.deleteTexture(texture.handle);this.textures.clear();this.gl.deleteTexture(this.defaultTexture);for(const buffer of Object.values(this.buffers))this.gl.deleteBuffer(buffer);this.gl.deleteVertexArray(this.vao);this.gl.deleteProgram(this.borderProgram.program);if(this.nativeProgram)this.gl.deleteProgram(this.nativeProgram.program);this.gl.deleteFramebuffer(this.backbuffer);this.gl.deleteRenderbuffer(this.backColor);this.gl.deleteRenderbuffer(this.backDepth);const g=this.gamma;if(g){this.gl.deleteProgram(g.program);this.gl.deleteVertexArray(g.vao);this.gl.deleteTexture(g.table);if(g.scene)this.gl.deleteTexture(g.scene);this.gl.deleteFramebuffer(g.framebuffer);}this.destroyed=true;}
+  destroy(){if(this.destroyed)return;for(const texture of this.textures.values())this.gl.deleteTexture(texture.handle);this.textures.clear();this.gl.deleteTexture(this.defaultTexture);for(const buffer of Object.values(this.buffers))this.gl.deleteBuffer(buffer);this.gl.deleteVertexArray(this.vao);if(this.borderProgram)this.gl.deleteProgram(this.borderProgram.program);if(this.nativeProgram)this.gl.deleteProgram(this.nativeProgram.program);this.gl.deleteFramebuffer(this.backbuffer);this.gl.deleteRenderbuffer(this.backColor);this.gl.deleteRenderbuffer(this.backDepth);const g=this.gamma;if(g){this.gl.deleteProgram(g.program);this.gl.deleteVertexArray(g.vao);this.gl.deleteTexture(g.table);if(g.scene)this.gl.deleteTexture(g.scene);this.gl.deleteFramebuffer(g.framebuffer);}this.destroyed=true;}
 }

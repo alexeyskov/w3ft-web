@@ -2,6 +2,7 @@ import {createRuntime} from './engine.mjs';
 import {FixedFunctionGL} from './graphics.mjs';
 import {VirtualWinsock} from './winsock.mjs';
 import {LANMatchReporter} from './lan-match.mjs';
+import {HostedGameAnnouncer} from './lan-games.mjs';
 import {MapOffers} from './map-offers.mjs';
 import {WorkerAudio} from './audio-bridge.mjs';
 import {createOfflineNetwork} from './network-local.mjs';
@@ -20,7 +21,7 @@ class WorkerTransport extends EventTarget {
   constructor(peerId) { super(); this.peerId=peerId; }
   send(destination,data) { const copy=data.slice();postMessage({type:'packet',destination,data:copy},[copy.buffer]); }
 }
-let transport,video,network,lanMatch,mapOffers=null,pendingPeers=null,disconnected=false,disk=null,gameFiles=null,downloads=null;
+let transport,video,network,lanMatch,hostedGames=null,mapOffers=null,pendingPeers=null,disconnected=false,disk=null,gameFiles=null,downloads=null;
 
 // The catalog's copy of a map's first bytes (base64), never longer than the map.
 function mapHeader(text,size){
@@ -111,6 +112,8 @@ async function boot(options) {
     if(options.peerId)transport=new WorkerTransport(options.peerId);
     network=transport?new VirtualWinsock(transport):createOfflineNetwork();
     if(transport)lanMatch=new LANMatchReporter(network);
+    // The launcher's chat announces a LAN game this player hosts (lan-games.mjs).
+    if(transport&&options.announceGames)hostedGames=new HostedGameAnnouncer(network,game=>postMessage({type:'lan-game',...game}));
     if(transport&&options.separateMaps)mapOffers=new MapOffers(network);
     if(transport){
       const peers=pendingPeers||options.peerIds;
@@ -126,6 +129,8 @@ async function boot(options) {
     if(stopped)return;
     // Video options chosen in the game's own menu go back to the launcher.
     engine.host.onRegistryWrite=(path,name,value)=>{
+      // The LAN name chosen in the game is the launcher's nickname too.
+      if(path==='user\\software\\blizzard entertainment\\warcraft iii\\string'&&name==='userlocal'&&value.type===1&&value.string!==undefined){postMessage({type:'player-name',name:value.string});return;}
       if(path!=='user\\software\\blizzard entertainment\\warcraft iii\\video'||!Object.hasOwn(GRAPHICS_SETTINGS,name)||value.type!==4||value.data.length!==4)return;
       const setting=new DataView(value.data.buffer,value.data.byteOffset,4).getUint32(0,true),[min,max]=GRAPHICS_SETTINGS[name];
       if(setting>=min&&setting<=max)postMessage({type:'graphics-setting',name,value:setting});
@@ -159,7 +164,17 @@ async function boot(options) {
     const nudge=webkitCollectorNudge(engine.host.memory);
     if(nudge)nudgeTimer=setInterval(nudge,500);
     // Every second: finished screenshots to the page, changed saves to storage.
+    // The log records memory as it grows: when a phone closes the page for
+    // lack of memory, the saved log shows how far the game had grown.
+    let memoryLogged=0;
+    const logMemory=()=>{
+      const bytes=engine.host.memory.buffer.byteLength;
+      if(bytes<memoryLogged+32*1048576)return;
+      memoryLogged=bytes;
+      log(`Memory: WebAssembly ${Math.round(bytes/1048576)} MB, guest heap ${Math.round(engine.host.heapStats().liveBytes/1048576)} MB in use`);
+    };
     saveTimer=setInterval(()=>{
+      logMemory();
       sendScreenshots(engine);
       if(options.separateMaps)sendMaps(engine);
       if(!options.persist)return;
@@ -178,7 +193,7 @@ async function boot(options) {
   finally {
     clearInterval(monitor);clearInterval(saveTimer);clearInterval(nudgeTimer);clearTimeout(stopTimer);clearTimeout(quitTimer);clearTimeout(keyReleaseTimer);
     scheduler?.stop();
-    lanMatch?.destroy();mapOffers?.destroy();network?.destroy();
+    lanMatch?.destroy();hostedGames?.destroy();mapOffers?.destroy();network?.destroy();
     const report=engine?engine.report(error):{wasmExecuted:false,gameplayVerified:false,error:error?{type:error.name,message:error.message,details:error.details}:null};
     if(scheduler){
       report.threads=scheduler.report();report.calls=scheduler.calls();

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {WarcraftHost} from '../web/runtime/host.mjs';
 import {readFileSync} from 'node:fs';
-import {gameResolution,gameGraphics,GAME_RESOLUTIONS} from '../web/runtime/launch-settings.mjs';
+import {gameResolution,gameGraphics,GAME_RESOLUTIONS,ASPECT_RESOLUTIONS} from '../web/runtime/launch-settings.mjs';
 
 test('launch resolution is visible to Warcraft registry and Win32 display enumeration', () => {
   for (const resolution of GAME_RESOLUTIONS.map(([width, height]) => ({width, height}))) {
@@ -28,12 +28,17 @@ test('launch resolution is visible to Warcraft registry and Win32 display enumer
     assert.ok(found, 'Requested mode must be advertised to the game');
   }
   assert.deepEqual(gameResolution(), {width: 1024, height: 768});
-  // The page offers exactly the runtime's resolutions, 1280×960 preselected.
+  // The initial page offers 16:9; the other list is selected dynamically.
   const page = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
   const select = page.match(/<select id="resolution">(.*?)<\/select>/s)[1];
-  assert.deepEqual([...select.matchAll(/value="(\d+)x(\d+)"/g)].map(match => [Number(match[1]), Number(match[2])]), GAME_RESOLUTIONS.map(mode => [...mode]));
-  assert.match(select, /value="1280x960" selected/);
-  for (const [width, height] of GAME_RESOLUTIONS) assert.equal(width * 3, height * 4, `${width}×${height} is 4:3`);
+  const wide=GAME_RESOLUTIONS.filter(([width,height])=>width*9===height*16);
+  assert.deepEqual([...select.matchAll(/value="(\d+)x(\d+)"/g)].map(match => [Number(match[1]), Number(match[2])]),wide);
+  assert.match(select, /value="1600x900" selected/);
+  assert.deepEqual(Object.keys(ASPECT_RESOLUTIONS),['16:9','16:10','4:3']);
+  for (const [aspect,modes] of Object.entries(ASPECT_RESOLUTIONS)) {
+    const [horizontal,vertical]=aspect.split(':').map(Number);
+    for (const [width,height] of modes) assert.equal(width*vertical,height*horizontal);
+  }
   assert.throws(() => gameResolution({width: 16384, height: 16384}), /resolution/);
 });
 

@@ -1,7 +1,7 @@
 import struct
 import unittest
 
-from server.matches import MatchTracker, MAX_CONNECTIONS
+from server.matches import MatchTracker, MAX_CONNECTIONS, ends_lan_game
 
 
 def wire(kind, payload=b'', *, src=50000, dst=6112, connection=42):
@@ -173,3 +173,26 @@ class MatchTests(unittest.TestCase):
                                   (255, wire(9, src=0, dst=0, connection=1))]:
             self.tracker.observe(1, destination, data, 0)
         self.assertEqual(self.tracker.count, 0)
+
+
+class LanGameEndTests(unittest.TestCase):
+    """The frames after which a hosted LAN game can no longer be joined (its chat announcement goes)."""
+    def test_decreategame_match_report_and_gone(self):
+        decreate = w3gs(0x33, struct.pack('<I', 7))
+        self.assertEqual(ends_lan_game(wire(1, decreate, src=6112, dst=6112, connection=0)), 'decreate')
+        self.assertEqual(ends_lan_game(memoryview(wire(1, decreate, src=6112, dst=6112, connection=0))), 'decreate')
+        self.assertEqual(ends_lan_game(wire(9, src=6112, dst=0, connection=1)), 'match')
+        self.assertEqual(ends_lan_game(wire(8, src=0, dst=0, connection=0)), 'gone')
+
+    def test_other_frames_do_not_end_a_game(self):
+        decreate = w3gs(0x33, struct.pack('<I', 7))
+        for frame in (wire(1, decreate, src=50000, dst=6112, connection=0),   # not the game port
+                      wire(5, decreate, src=6112, dst=50000),                  # TCP data, not a broadcast
+                      wire(1, w3gs(0x31, bytes(12)), src=6112, dst=6112, connection=0),  # CREATEGAME
+                      wire(1, w3gs(0x32, bytes(12)), src=6112, dst=6112, connection=0),  # REFRESHGAME
+                      wire(9, src=6112, dst=0, connection=0),                  # match over: already gone
+                      wire(9, b'x', src=6112, dst=0, connection=1),
+                      wire(1, decreate, src=6112, dst=6112, connection=0)[:-1],
+                      wire(1, decreate, src=6112, dst=6112, connection=0).replace(b'CWS1', b'CWS2'),
+                      b'', b'\x00' * 24):
+            self.assertIsNone(ends_lan_game(frame), frame)

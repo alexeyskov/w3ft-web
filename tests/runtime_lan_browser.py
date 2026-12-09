@@ -40,7 +40,7 @@ async def map_list_rows(request,url,own_maps=False):
     return {**{f'{name}/':row(i) for i,name in enumerate(folders)},**{path.lower():row(len(folders)+i) for i,path in enumerate(root)}}
 
 HOST_ACTIONS = [
-    {'click':[875,332],'frames':8}, {'click':[230,138],'frames':2}, {'text':'WebHost','frames':2},
+    {'click':[875,332],'frames':8}, {'click':[230,138],'frames':2}, {'text':'WebHost','erase':20,'frames':2},
     # Initial map enumeration and native sliding panels finish first. The list
     # opens on Maps: download, frozenthrone, scenario, then the classic maps.
     {'click':[398,710],'frames':48},
@@ -165,7 +165,11 @@ class Peer:
             await self.page.mouse.down();await self.frames(2)
             await self.page.mouse.move(*end,steps=8);await self.frames(2)
             await self.page.mouse.up()
-        if 'text' in action:await self.page.locator('#game-probe').press_sequentially(action['text'],delay=100)
+        if 'text' in action:
+            # The name field already holds the launcher's nickname (the site
+            # chat's, web/src/player-name.mjs): erase it as a player would.
+            for _ in range(action.get('erase',0)):await self.page.locator('#game-probe').press('Backspace',delay=20)
+            await self.page.locator('#game-probe').press_sequentially(action['text'],delay=100)
         if 'key' in action:
             await self.page.locator('#game-probe').focus()
             await self.page.keyboard.down(action['key']);await self.frames(2)
@@ -249,7 +253,7 @@ async def main(url,output,timeout,resolution,compat='none',host_browser='chromiu
             assert (await (await host.page.request.get(url+'/api/status')).json())['presence']['lanGames']==0, 'Waiting in a lobby is not a match'
             await guest.action({'click':[875,332],'frames':8})
             await guest.action({'click':[230,138],'frames':2})
-            await guest.action({'text':'WebGuest','frames':2})
+            await guest.action({'text':'WebGuest','erase':20,'frames':2})
             if not late_guest:
                 rows=await map_list_rows(host.page.request,url,bool(hosted))
                 for action in actions:await host.action({**action,'click':[action['click'][0],rows[action['click'][1]]]} if isinstance(action.get('click',[0,0])[1],str) else action)

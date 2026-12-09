@@ -21,6 +21,8 @@ function installOpenGL(h) {
   const graphics=()=>h.graphics||fail('OpenGL','WebGL renderer unavailable');
   const gl=()=>graphics().gl||fail('OpenGL','direct WebGL context unavailable');
   const add=(name,count,fn)=>h.add('opengl32.dll',name,count,fn);
+  h.add('wc3.dll','WidescreenClock',1,([enabled])=>{graphics().consoleClock(!!enabled);return 0;});
+  h.handlers.get('wc3.dll!WidescreenClock').graphics=true;
   const pixelFormat=(dc,output=0)=>{
     if(!h.getHandle(dc,'dc'))return 0;
     const context=gl();
@@ -399,7 +401,12 @@ function installMiles(h) {
   const sampleDefaults=dig=>({kind:'miles-sample',driver:dig,data:0,length:0,rate:driver(dig).rate,
     bits:driver(dig).bits,channels:driver(dig).channels,volume:127,pan:64,loopCount:1,
     offset:0,status:2,buffer:null,voice:null,userData:new Uint32Array(8),eos:0,eosDelivered:false,encoded:null});
-  const releasePlayback=s=>{if(s.voice!==null){audio().releaseVoice(s.voice);s.voice=null;}if(s.buffer!==null){audio().deleteBuffer(s.buffer);s.buffer=null;}};
+  // An EOS belongs to one playback, not to the reusable Miles handle. A map
+  // teardown can release/reuse that handle while the service thread is busy.
+  const callbackVersions=new WeakMap();
+  const invalidateCallback=s=>callbackVersions.set(s,(callbackVersions.get(s)||0)+1);
+  state.invalidateCallback=invalidateCallback;
+  const releasePlayback=s=>{invalidateCallback(s);if(s.voice!==null){audio().releaseVoice(s.voice);s.voice=null;}if(s.buffer!==null){audio().deleteBuffer(s.buffer);s.buffer=null;}};
   // An mp3 sample's decoded buffer outlives its plays; new content or a
   // released handle frees it, and a decode still running is discarded.
   const dropEncoded=s=>{const e=s.encoded;if(!e)return;s.encoded=null;if(e.buffer!==null){try{audio().deleteBuffer(e.buffer);}catch{}}};
@@ -420,19 +427,29 @@ function installMiles(h) {
   // they return voices to its sample pool, end portrait talk animations and
   // let queued sounds start. A guest thread waits in a host import, and the
   // broker runs each callback on it, one at a time, beside the game thread.
-  const service={item:null,waiting:false,queue:[],busy:false,timer:null};
+  const service={item:null,waiting:false,queue:[],busy:false,active:null,timer:null};
   h.add('wc3host.dll','MilesServiceThread',1,()=>new Promise(()=>{service.waiting=true;setTimeout(pump,0);}));
   function pump(){
     if(service.busy||!service.waiting||!service.queue.length||h.scheduler?.stopped)return;
-    const [address,args]=service.queue.shift();service.busy=true;
-    h.scheduler.call(service.item.cpu,address,args).then(()=>{service.busy=false;pump();},error=>{service.busy=false;h.scheduler.fail?.(error,service.item);});
+    let job;
+    while(service.queue.length){const next=service.queue.shift();if(next.valid()){job=next;break;}}
+    if(!job)return;
+    service.busy=true;service.active=job;
+    h.scheduler.call(service.item.cpu,job.address,job.args).then(()=>{service.active=null;service.busy=false;pump();},error=>{service.active=null;service.busy=false;h.scheduler.fail?.(error,service.item);});
   }
   const deliver=(address,args)=>{
     if(!address)return;
+    const id=args[0],owner=h.handles.get(id),version=callbackVersions.get(owner)||0;
+    // A handle already gone when its playback ends has no callback to run.
+    const valid=()=>owner!==undefined&&h.handles.get(id)===owner&&(callbackVersions.get(owner)||0)===version;
     if(!h.scheduler){h.call(address,args);return;} // isolated host: no guest threads
     if(!service.item)service.item=h.scheduler.create(h.resolve('wc3host.dll','MilesServiceThread'),0,0,256*1024);
-    service.queue.push([address,args]);setTimeout(pump,0);
+    service.queue.push({address,args,id,valid});setTimeout(pump,0);
   };
+  // A dispatched callback may not have reached its first import yet. For that
+  // callback only, detached user data is NULL (Warcraft's EOS checks it before
+  // accessing its sound object). Invalid handles elsewhere still fail loudly.
+  state.cancelledCallback=id=>service.active?.id===id&&h.currentCPU===service.item?.cpu&&!service.active.valid();
   // Streams are read whole through Warcraft's file callbacks (miles-streams.mjs)
   // on a host thread of their own, one at a time: a track still coming from
   // the server delays neither the game thread nor the callbacks above.
@@ -458,11 +475,18 @@ function installMiles(h) {
       if(item&&item.status===4&&(item.voice!==null||item.encoded)&&item.loopCount!==0&&(item.eos||item.callback)&&!(item.eosDelivered||item.notified))next=Math.min(next,item.endsAt);
     if(next<Infinity)service.timer=setTimeout(checkEnded,Math.max(1,Math.min(50,next-now)));
   };
+  // This check runs from a timer, outside any guest call: a page that did not
+  // answer the audio bridge in time (a busy main thread) must not stop the
+  // game. The playback is asked again a second later.
+  const checked=(item,check)=>{
+    try{check();}
+    catch(error){item.endsAt=performance.now()+1000;if(!service.warned){service.warned=true;h.log?.(`Miles playback check: ${error.message}`);}}
+  };
   function checkEnded(){
     service.timer=null;if(h.scheduler?.stopped)return;
     const now=performance.now();
-    for(const id of [...state.samples]){const s=h.handles.get(id);if(s?.eos&&!s.eosDelivered&&s.status===4&&s.loopCount!==0&&now>=s.endsAt)status(id,s);}
-    state.checkStreams?.(now);
+    for(const id of [...state.samples]){const s=h.handles.get(id);if(s?.eos&&!s.eosDelivered&&s.status===4&&s.loopCount!==0&&now>=s.endsAt)checked(s,()=>status(id,s));}
+    state.checkStreams?.(now,checked);
     watch();
   }
   const playing=(s,offset)=>{s.endsAt=performance.now()+Math.max(0,duration(s)-offset)*1000;watch();};
@@ -593,9 +617,9 @@ function installMiles(h) {
   add('AIL_set_sample_position',2,([id,offset])=>{const s=sample(id);seek(id,offset/(s.rate*s.channels*s.bits/8));});
   add('AIL_set_sample_ms_position',2,([id,ms])=>seek(id,ms/1000));
   add('AIL_sample_ms_position',3,([id,total,current])=>{const s=sample(id);if(total)h.w32(total,Math.floor(duration(s)*1000));if(current)h.w32(current,Math.floor(position(s)*1000));});
-  add('AIL_set_sample_user_data',3,([id,index,value])=>{integer('sample user data index',index,0,7);sample(id).userData[index]=value;});
-  add('AIL_sample_user_data',2,([id,index])=>{integer('sample user data index',index,0,7);return sample(id).userData[index];});
-  add('AIL_register_EOS_callback',2,([id,callback])=>{const s=sample(id),previous=s.eos;s.eos=callback;if(callback&&s.status===4)watch();return previous;});
+  add('AIL_set_sample_user_data',3,([id,index,value])=>{integer('sample user data index',index,0,7);const s=sample(id);if(s.userData[index]!==value)invalidateCallback(s);s.userData[index]=value;});
+  add('AIL_sample_user_data',2,([id,index])=>{integer('sample user data index',index,0,7);return state.cancelledCallback(id)?0:sample(id).userData[index];});
+  add('AIL_register_EOS_callback',2,([id,callback])=>{const s=sample(id),previous=s.eos;if(callback!==previous)invalidateCallback(s);s.eos=callback;if(callback&&s.status===4)watch();return previous;});
   // Driver discovery can fail normally. Do not manufacture a working MIDI
   // synthesizer or let the absence of a MIDI device disable digital output.
   add('AIL_open_XMIDI_driver',1,([flags])=>{state.error=flags&~1?'Invalid XMIDI driver flags':'No XMIDI synthesis driver is available in this browser runtime';return 0;});

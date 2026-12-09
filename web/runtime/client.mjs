@@ -168,7 +168,7 @@ export function prepareGame({wasmUrl='/runtime/wc3.wasm',wasmSize=0,language,ski
 
 // An actual translated-code boot diagnostic. Campaign/multiplayer remain
 // disabled in the runtime manifest until their acceptance tests pass.
-export async function runDiagnostics({canvas,audioContext,media,wasmUrl='/runtime/wc3.wasm',saves,maps,transport=null,map=null,onStatus=()=>{},onReport=()=>{},onFrame=()=>{},onSnapshot,onScreenshot,onCacheProgress=()=>{},backgroundCache=true,skipIntro=true,captureGraphics=false,graphicsDebugChecks=false,batchGraphics=true,nativeGraphics=false,legacyClampToEdge=true,nativeTextureShader=true,streamingBuffers=false,strictFinish=false,vsync=true,maxFps=0,profileRpc=false,audioEnabled=true,resolution,graphicsSettings,onGraphicsSetting=()=>{},language,timeout=30000,dispatchBudget=10000000}={}) {
+export async function runDiagnostics({canvas,audioContext,media,wasmUrl='/runtime/wc3.wasm',saves,maps,transport=null,map=null,onStatus=()=>{},onReport=()=>{},onFrame=()=>{},onSnapshot,onScreenshot,onCacheProgress=()=>{},backgroundCache=true,skipIntro=true,captureGraphics=false,graphicsDebugChecks=false,batchGraphics=true,nativeGraphics=false,legacyClampToEdge=true,nativeTextureShader=true,streamingBuffers=false,strictFinish=false,vsync=true,maxFps=0,profileRpc=false,audioEnabled=true,resolution,graphicsSettings,onGraphicsSetting=()=>{},onPlayerName=()=>{},onLanGame=null,language,timeout=30000,dispatchBudget=10000000}={}) {
   if(!Number.isInteger(dispatchBudget)||dispatchBudget<0||dispatchBudget>0xffffffff)throw new Error('Diagnostic dispatch budget must be uint32 (zero disables the limit)');
   if(!Number.isInteger(timeout)||timeout<0||timeout>0x7fffffff)throw new Error('Invalid session timeout (zero disables the limit)');
   resolution=gameResolution(resolution);graphicsSettings=gameGraphics(graphicsSettings);
@@ -194,6 +194,13 @@ export async function runDiagnostics({canvas,audioContext,media,wasmUrl='/runtim
   let finished=false,shutdownTimer,cleanupPromise,resolveStopped,touch=null;const listeners=[];
   const stoppedPromise=new Promise(resolve=>{resolveStopped=resolve;});
   const listen=(target,name,handler,options)=>{target?.addEventListener(name,handler,options);listeners.push(()=>target?.removeEventListener(name,handler,options));};
+  const resumeAudio=()=>{if(!finished&&document.visibilityState!=='hidden')player.resumeContext();};
+  if(typeof document!=='undefined'){
+    listen(document,'visibilitychange',resumeAudio);
+    listen(document,'pointerdown',resumeAudio,{capture:true,passive:true});
+    listen(document,'keydown',resumeAudio,{capture:true});
+  }
+  if(typeof window!=='undefined')listen(window,'pageshow',resumeAudio);
   const input=message=>{if(!finished)worker.postMessage({type:'input',input:message});};
   if(canvas){
     canvas.tabIndex=0;
@@ -308,6 +315,8 @@ export async function runDiagnostics({canvas,audioContext,media,wasmUrl='/runtim
       }
       else if(message.type==='frame')onFrame(message.frame);
       else if(message.type==='graphics-setting')onGraphicsSetting(message.name,message.value);
+      else if(message.type==='player-name'&&typeof message.name==='string')onPlayerName(message.name);
+      else if(message.type==='lan-game')onLanGame?.({game:String(message.game),map:String(message.map),host:String(message.host)});
       else if(message.type==='snapshot')onSnapshot?.(message.snapshot);
       else if(message.type==='screenshot')void screenshot(message);
       else if(message.type==='save-changes')await saveWriter.enqueue(message.changes);
@@ -337,7 +346,7 @@ export async function runDiagnostics({canvas,audioContext,media,wasmUrl='/runtim
     const userMaps=await maps?.files().catch(error=>{onStatus(`Карты: ${error.message}`);return [];})||[];
     const savedFiles=await saves?.list()||[];
     const offscreen=canvas?.transferControlToOffscreen();
-    worker.postMessage({type:'start',options:{wasmUrl,canvas:offscreen,map,backgroundCache,skipIntro,captureGraphics,graphicsDebugChecks,batchGraphics,nativeGraphics,legacyClampToEdge,nativeTextureShader,streamingBuffers,strictFinish,vsync,maxFps,profileRpc,resolution,graphicsSettings,language,monitor:typeof onSnapshot==='function',persist:!!saves,separateMaps:!!maps,userMaps,timeout,budget:dispatchBudget,audio:true,peerId:transport?.peerId,peerIds:transport?.peerIds,savedFiles}},offscreen?[offscreen]:[]);
+    worker.postMessage({type:'start',options:{wasmUrl,canvas:offscreen,map,backgroundCache,skipIntro,captureGraphics,graphicsDebugChecks,batchGraphics,nativeGraphics,legacyClampToEdge,nativeTextureShader,streamingBuffers,strictFinish,vsync,maxFps,profileRpc,resolution,graphicsSettings,language,monitor:typeof onSnapshot==='function',persist:!!saves,separateMaps:!!maps,userMaps,announceGames:typeof onLanGame==='function',timeout,budget:dispatchBudget,audio:true,peerId:transport?.peerId,peerIds:transport?.peerIds,savedFiles}},offscreen?[offscreen]:[]);
   }catch(error){await cleanup();throw error;}
   // On-screen keys (touch screens): the same messages a keyboard sends.
   const key=(type,{keyCode,text='',extended=false}={})=>{

@@ -45,6 +45,16 @@ class NativeRuntimeTests(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('Native CRT and growing memory passed',result.stdout)
 
+    def test_native_kernel_imports_share_state_with_js(self):
+        if not list((ROOT/'var/toolchains').glob('wasi-sdk-*/bin/clang')) or not shutil.which('node'):
+            self.skipTest('WASI SDK and Node required')
+        with tempfile.TemporaryDirectory() as temporary:
+            module=Path(temporary)/'fixture.wasm'
+            compile_fixture(module)
+            result=subprocess.run(['node',str(ROOT/'tests/native_kernel_fixture.mjs'),str(module)],capture_output=True,text=True,timeout=60)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('Native kernel imports passed',result.stdout)
+
 
 if __name__=='__main__':
     unittest.main()

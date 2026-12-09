@@ -126,8 +126,8 @@ export function installMilesSpatial(h,{state,add,audio,sample,sampleDefaults,rel
   });
   for(const [name,field] of [['obstruction','obstruction'],['occlusion','occlusion'],['effects_level','effects']])
     add('AIL_set_3D_sample_'+name,2,([id,value])=>{value=finite(value);if(value<0||value>1)fail('Miles 3D '+name,'outside [0,1]');spatialSample(id).spatial[field]=value;changed(id);});
-  add('AIL_set_3D_user_data',3,([id,index,value])=>{integer('Miles user data index',index,0,7);object(id).userData[index]=value;});
-  add('AIL_3D_user_data',2,([id,index])=>{integer('Miles user data index',index,0,7);return object(id).userData[index];});
+  add('AIL_set_3D_user_data',3,([id,index,value])=>{integer('Miles user data index',index,0,7);const o=object(id);if(o.userData[index]!==value)state.invalidateCallback(h.handles.get(id));o.userData[index]=value;});
+  add('AIL_3D_user_data',2,([id,index])=>{integer('Miles user data index',index,0,7);return state.cancelledCallback(id)?0:object(id).userData[index];});
   // Room types select bounded software reverberation times, without claiming
   // the EAX-specific frequency/delay preferences of a hardware provider.
   const decay=[1.5,.17,.4,1.49,.5,2.31,4.32,3.92,2.91,7.24,10.05,3.21,1.49,2.7,1.49,1.49,1.49,1.49,1.49,1.49,1.65,2.81,1.49,8.39,17.23,7.56];

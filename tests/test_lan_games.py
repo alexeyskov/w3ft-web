@@ -134,10 +134,12 @@ class LANGameCounterTests(AioHTTPTestCase):
         # this the host waits for it, and a guest of a dead host waits forever.
         self.app[STATE]['relay'].silence_timeout = .3
         host, guest = [await self.player() for _ in range(2)]
+        # Silence starts with the heartbeat, before loading the match. Starting
+        # this timer after load() incorrectly subtracts the setup time.
+        started = asyncio.get_running_loop().time()
         for player in (host, guest):
             await player[0].send_bytes(bytes([255, 0]))
         await self.load(host, guest)
-        started = asyncio.get_running_loop().time()
         async with asyncio.timeout(3):
             while True:
                 await host[0].send_bytes(bytes([255, 0]))

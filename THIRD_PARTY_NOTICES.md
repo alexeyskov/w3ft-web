@@ -14,6 +14,18 @@ The upstream license names **th0mk** and **Talha Müderrisoğlu**, the author of
 
 The complete original notice is retained in `vendor/nfsu2/LICENSE`. The root `LICENSE` also retains these copyright notices and the MIT permission/warranty text. Keep both when distributing this source tree. Retain the corresponding notices when distributing binaries built from these components.
 
+## W3TrueWidescreen
+
+The UI-width, frame-anchoring, perspective, full-height world and console click-silhouette corrections in `runtime/widescreen.c` and `tools/widescreen.py` are adapted from [Hr0ffT's W3TrueWidescreen](https://github.com/Hr0ffT/W3TrueWidescreen), revision `66d6c0cae10aa9f65e3cc8fc4c48e315a0e64e40`, `src/W3TrueWidescreen.c`. The adaptation targets the hash-verified 1.26a static WASM build and OpenGL renderer; `web/runtime/graphics.mjs` implements its console backing in WebGL. It does not include the Windows `.mix`, optional movie renderer or its third-party codecs. Provenance and the original MIT license are retained in `vendor/w3truewidescreen/`.
+
+Copyright (c) 2026 Hr0ffT (https://github.com/Hr0ffT)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 ## Launcher icons
 
 The Discord glyph embedded in `web/index.html` comes from [Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/icons/discord.svg), provided under [CC0 1.0 Universal](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md). Discord's name and logo remain trademarks of their respective owner.

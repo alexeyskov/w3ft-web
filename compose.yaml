@@ -7,11 +7,13 @@ services:
       WC3_HOST_NET_DEV: /run/host-net-dev
       WC3_ISSUES_DIR: /app/var/issues
       WC3_ACTIVITY_DIR: /app/var/activity
+      WC3_CHAT_DIR: /app/var/chat
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
       - issue_data:/app/var/issues
       - activity_data:/app/var/activity
+      - chat_data:/app/var/chat
       # Launcher files can be updated without restarting active LAN sessions.
       - type: bind
         source: ./web
@@ -56,5 +58,6 @@ services:
 volumes:
   issue_data:
   activity_data:
+  chat_data:
   caddy_data:
   caddy_config:

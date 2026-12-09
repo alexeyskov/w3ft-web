@@ -41,7 +41,9 @@ This creates your own `var/game`, `var/maps`, `var/lift-compact`, `var/runtime` 
 
 Open **http://localhost:8080/** and press **Play**. Select campaigns and maps inside Warcraft. Saves remain in the browser and can be exported from the launcher. Print Screen saves the game's screenshot as a PNG in the browser's downloads. If your base installation is English, start with `./run.sh --base-language en`.
 
-Startup intros are skipped. After the critical startup download, remaining data is cached automatically while you play: menus, multiplayer, match resources, then campaign content. Immediate game reads take priority over background downloads. Completed blocks are reused on later visits; no download controls or manual action are required. **Game → Game data on this device** shows stored data. See the [download plan and caching details](docs/SELF_HOSTING.md#faster-first-launch).
+**Settings → Aspect ratio** selects **16:9 | 16:10 | 4:3**, with 16:9 as the default. Each format has its own resolution list; the browser remembers the selected format and each format's last resolution. Widescreen preserves the original vertical field of view and adds horizontal view. The HUD spans the screen using W3TrueWidescreen's `StretchedConsole` layout, including its buttons and minimap. The world retains the original vertical bounds, avoiding extra rendering behind the HUD. This adaptation supports the verified 1.26a binaries.
+
+Startup intros are skipped. After the critical startup download, remaining data is cached automatically while you play: menus, multiplayer, match resources, then campaign content. Immediate game reads take priority over background downloads. Completed blocks are reused on later visits; no download controls or manual action are required. **Settings → Game data on this device** shows stored data. See the [download plan and caching details](docs/SELF_HOSTING.md#faster-first-launch).
 
 On a touch screen, a tap is a click, a long press or a two-finger tap is a right click, two fingers dragged scroll the map and a pinch zooms. The buttons beside the picture open the device keyboard (for chat, press its Enter), send Escape and leave fullscreen.
 
@@ -81,6 +83,7 @@ Browser tests require Playwright/Chromium and, where documented, a running local
 
 - [th0mk/nfsu2-web](https://github.com/th0mk/nfsu2-web): static recompilation tools, CPU helpers and launcher layout. The vendored source revision and original notices are preserved in [vendor/nfsu2/](vendor/nfsu2/README.md).
 - Talha Müderrisoğlu's [NFSU2Recomp](https://github.com/TalhaMudo/NFSU2Recomp): the original recompiler and macOS runtime credited by that MIT-licensed upstream snapshot. Its later revisions are not imported by this project.
+- [Hr0ffT/W3TrueWidescreen](https://github.com/Hr0ffT/W3TrueWidescreen): MIT-licensed UI layout and perspective corrections adapted for the static WASM runtime. The pinned revision and license are in [vendor/w3truewidescreen/](vendor/w3truewidescreen/).
 - [StormLib](https://github.com/ladislav-zezula/StormLib): a reference for MPQ sector behavior.
 - [DB-IP](https://db-ip.com): optional IP-to-country Lite data under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 

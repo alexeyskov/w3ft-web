@@ -20,6 +20,16 @@ function fixture(graphics={}){
 }
 const f32=value=>new Uint32Array(Float32Array.of(value).buffer)[0];
 
+test('widescreen clock scope stays ordered with graphics commands',()=>{
+  const seen=[],{queue,id,stack,call,flush}=fixture({clear:mask=>seen.push(['clear',mask]),consoleClock:enabled=>seen.push(['clock',enabled])});
+  call('glClear',[0x4000]);
+  stack([1]);assert.equal(queue.enqueue(id('WidescreenClock','wc3.dll'),CPU),true);
+  call('glClear',[0x100]);
+  stack([0]);assert.equal(queue.enqueue(id('WidescreenClock','wc3.dll'),CPU),true);
+  assert.deepEqual(seen,[]);flush();
+  assert.deepEqual(seen,[['clear',0x4000],['clock',true],['clear',0x100],['clock',false]]);
+});
+
 test('GL state is deferred with call-time vector data and stdcall returns',()=>{
   const seen=[],{h,registry,id,stack,call,flush,queue}=fixture({loadMatrix:m=>seen.push([...m]),activeTexture:u=>seen.push(u)});
   for(let i=0;i<16;i++)h.view.setFloat32(0x20000+i*4,i+0.25,true);

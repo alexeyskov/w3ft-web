@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Real Warcraft LAN name across stop, reload and backup/restore; local only."""
+"""Real Warcraft LAN name across stop, reload and backup/restore; local only.
+
+The LAN name is also the site chat's nickname (web/src/player-name.mjs): a
+name set on the page is the game's name at the next launch, and a name typed
+in the game becomes the page's nickname."""
 import argparse
 import asyncio
 import base64
@@ -69,6 +73,7 @@ async def main(language):
                         await page.locator('#tab-game').click()
                         await page.locator('#fullscreen-enabled').uncheck()
                         await page.locator('#audio-enabled').uncheck()
+                        await page.locator('input[name="aspect-ratio"][value="4:3"]').check()
                         await page.locator('#resolution').select_option('1024x768')
                     async def frames(page,n=3):
                         at=int(await page.locator('#diagnostic-canvas').get_attribute('data-frames') or 0)
@@ -78,6 +83,7 @@ async def main(language):
                         await page.mouse.move(box['x']+box['width']*x/1024,box['y']+box['height']*y/768)
                         await frames(page,2);await page.mouse.down();await frames(page,2);await page.mouse.up();await frames(page,8)
                     async def lan(page):
+                        await page.locator('#tab-play').click()
                         await page.locator('#launch').click()
                         await until(page,'Number(document.getElementById("diagnostic-canvas").dataset.frames)>30')
                         await asyncio.sleep(2)
@@ -98,14 +104,38 @@ async def main(language):
                           const state=JSON.parse(new TextDecoder().decode(data));
                           return state.keys.find(([key])=>key==='user\\\\software\\\\blizzard entertainment\\\\warcraft iii\\\\string')?.[1].find(([name])=>name==='userlocal')?.[1].string;
                         }''',REGISTRY)
+                    async def nickname(page,value):
+                        await page.locator('#tab-play').click()
+                        await page.locator('#chat-name').fill(value);await page.locator('#chat-name').press('Enter')
+                        await until(page,'name=>document.getElementById("chat-name").value===name',value)
+                    def similar(first,second):
+                        total=sum(a or b for a,b in zip(first,second));difference=sum(a!=b for a,b in zip(first,second))
+                        return total>100 and difference/total<.2,f'{difference}/{total}'
                     context,page=await prepare()
-                    await ready(page);await lan(page);await click(page,230,138)
+                    await ready(page)
+                    # A nickname set on the page is the game's LAN name.
+                    await nickname(page,NAME);await until(page,'path=>import("/src/storage.mjs").then(async ({SaveStore})=>!!await new SaveStore().read(path))',REGISTRY)
+                    assert await saved_name(page)==NAME
+                    await lan(page)
+                    from_site=await name_mask(page,await page.locator('#diagnostic-canvas').screenshot(path=str(output/'from-site.png')))
+                    # The field holds the name: erase it and type it in the game.
+                    await click(page,230,138)
+                    for _ in range(20):await page.locator('#diagnostic-canvas').press('Backspace',delay=20)
                     await page.locator('#diagnostic-canvas').press_sequentially(NAME,delay=40)
                     await frames(page,10)
                     reference=await page.locator('#diagnostic-canvas').screenshot(path=str(output/'typed.png'))
+                    ok,detail=similar(from_site,await name_mask(page,reference))
+                    assert ok,f'The nickname from the page is not the game\'s LAN name: {detail}'
+                    # Another name typed in the game becomes the page's nickname.
+                    await click(page,230,138)
+                    for _ in range(20):await page.locator('#diagnostic-canvas').press('Backspace',delay=20)
+                    await page.locator('#diagnostic-canvas').press_sequentially(NAME+'2',delay=40)
+                    await click(page,500,700);await frames(page,10)
                     await stop(page,'first-stop')
                     actual=await saved_name(page)
-                    assert actual==NAME, f'LAN name was not saved: {actual!r}'
+                    assert actual==NAME+'2', f'LAN name was not saved: {actual!r}'
+                    assert await page.locator('#chat-name').input_value()==NAME+'2','The LAN name typed in the game is not the nickname'
+                    await nickname(page,NAME)
                     await page.reload();await ready(page);await lan(page)
                     restored=await page.locator('#diagnostic-canvas').screenshot(path=str(output/'reloaded.png'))
                     masks=[await name_mask(page,reference),await name_mask(page,restored)]

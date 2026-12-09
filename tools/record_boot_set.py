@@ -37,7 +37,7 @@ from playwright.async_api import async_playwright
 ROOT = Path(__file__).resolve().parents[1]
 BLOCK = 256 * 1024
 # The launcher's defaults (web/src/app.mjs): resolution and Warcraft's Video options.
-RESOLUTION = {"width": 1280, "height": 960}
+RESOLUTION = {"width": 1600, "height": 900}
 GRAPHICS = {"gamma": 30, "modeldetail": 2, "animquality": 2, "texquality": 2, "particles": 2,
             "lights": 2, "unitshadows": 1, "occlusion": 1, "spellfilter": 2}
 BOOT = r'''async ({language, resolution, graphicsSettings}) => {
@@ -46,7 +46,7 @@ BOOT = r'''async ({language, resolution, graphicsSettings}) => {
   const module = await import(status.runtime.moduleUrl);
   const canvas = document.createElement('canvas');
   canvas.width = resolution.width; canvas.height = resolution.height;
-  canvas.style = 'position:fixed;inset:0;width:1024px;height:768px;z-index:10;background:black';
+  canvas.style = `position:fixed;inset:0;width:${resolution.width}px;height:${resolution.height}px;z-index:10;background:black`;
   document.body.append(canvas);
   window.probe = {frames: 0, report: null};
   window.session = await module.runDiagnostics({canvas, wasmUrl: status.runtime.wasmUrl, resolution, graphicsSettings, language,
@@ -75,7 +75,7 @@ def ranges(blocks):
 
 
 async def record(browser, url, language, timeout):
-    context = await browser.new_context(viewport={"width": 1024, "height": 768})
+    context = await browser.new_context(viewport=RESOLUTION)
     page = await context.new_page()
     media = []
     page.on("request", lambda request: media.append(request.url) if request.resource_type == "media" else None)
@@ -139,8 +139,15 @@ def free_port():
         return probe.getsockname()[1]
 
 
+# Straight to the server, never through a system proxy: on macOS urllib takes
+# the proxy from the network settings (VPN clients set one), and its exceptions
+# usually name localhost but not 127.0.0.1, so the proxy got this tool's own
+# requests and dropped them (RemoteDisconnected).
+DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def read_json(url):
-    with urllib.request.urlopen(url, timeout=30) as response:
+    with DIRECT.open(url, timeout=30) as response:
         return json.load(response)
 
 

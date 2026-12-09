@@ -14,7 +14,7 @@ export class GameRegistry {
     for(const [path,values] of this.keys){
       if(!allowed(path))continue;
       keys.push([path,[...values].filter(([name])=>allowed(path,name)).map(([name,value])=>
-        [name,{type:value.type,data:[...value.data],...(value.string!==undefined?{string:value.string}:{})}])]);
+        [name,{type:value.type,data:[...value.data],...(value.string!==undefined?{string:value.string}:{}),...(value.wide?{wide:true}:{})}])]);
     }
     const data=new TextEncoder().encode(JSON.stringify({format:'w3ft-registry-v1',keys}));
     return data.length<=LIMIT?data:null;
@@ -37,8 +37,9 @@ export class GameRegistry {
           if(typeof name!=='string'||name.length>512||name!==name.toLowerCase()||/[\x00-\x1f]/.test(name)||
              !allowed(path,name)||!value||!Number.isInteger(value.type)||value.type<0||value.type>0xffffffff||
              !Array.isArray(value.data)||value.data.length>65536||value.data.some(n=>!Number.isInteger(n)||n<0||n>255)||
-             (value.string!==undefined&&(typeof value.string!=='string'||value.string.length>65536)))return false;
-          cleaned.push([name,{type:value.type,data:Uint8Array.from(value.data),...(value.string!==undefined?{string:value.string}:{})}]);
+             (value.string!==undefined&&(typeof value.string!=='string'||value.string.length>65536))||
+             (value.wide!==undefined&&value.wide!==true))return false;
+          cleaned.push([name,{type:value.type,data:Uint8Array.from(value.data),...(value.string!==undefined?{string:value.string}:{}),...(value.wide?{wide:true}:{})}]);
         }
         prepared.push([path,cleaned]);
       }

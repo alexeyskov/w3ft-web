@@ -15,8 +15,31 @@ import struct
 
 HEADER = struct.Struct('<IBBHHHI')
 MAGIC = 0x31535743
-SYN, DATA, FIN, RST, GONE, MATCH = 2, 5, 6, 7, 8, 9
+UDP, SYN, DATA, FIN, RST, GONE, MATCH = 1, 2, 5, 6, 7, 8, 9
 MAX_CONNECTIONS = 2048
+LAN_PORT = 6112
+DECREATEGAME = b'\xf7\x33\x08\x00'  # W3GS_DECREATEGAME, 8 bytes with the host counter
+
+
+def ends_lan_game(frame):
+    """Why this frame means that its sender's LAN game can no longer be
+    joined, or None: W3GS_DECREATEGAME from the game port (the game started
+    or was cancelled and left the LAN game list), a running match report, or
+    GONE (the game session ended). The chat then removes its announcement.
+    Most frames are rejected by their length alone."""
+    length = len(frame)
+    if length != HEADER.size and length != HEADER.size+8:
+        return None
+    magic, kind, reserved, src_port, dst_port, size, number = HEADER.unpack_from(frame)
+    if magic != MAGIC or reserved or size != length-HEADER.size:
+        return None
+    if kind == UDP and src_port == LAN_PORT and size == 8 and bytes(frame[HEADER.size:HEADER.size+4]) == DECREATEGAME:
+        return 'decreate'
+    if kind == MATCH and number == 1 and not size:
+        return 'match'
+    if kind == GONE and not size:
+        return 'gone'
+    return None
 
 
 class PacketHeaders:

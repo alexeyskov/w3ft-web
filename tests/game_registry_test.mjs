@@ -72,3 +72,21 @@ test('bad snapshots cannot partially restore settings or write other registry tr
   assert.equal(f.get('userlocal'),'Original');
   for(const data of [new Uint8Array(300000),new TextEncoder().encode('{bad json}')])assert.equal(f.h.registry.restore(data),false);
 });
+
+test('a UTF-8 LAN name written through the ANSI API reads back byte for byte',()=>{
+  const first=fixture(),bytes=new TextEncoder().encode('Игрок Ёж\0'),data=first.h.alloc(bytes.length);
+  first.h.copyIn(data,bytes);
+  assert.equal(first.call('RegSetValueExA',first.open(),first.h.string('userlocal'),0,1,data,bytes.length),0);
+  const saved=saveSnapshot(first.h).files[0].data,state=JSON.parse(new TextDecoder().decode(saved));
+  const value=state.keys.find(([path])=>path.endsWith('\\string'))[1].find(([name])=>name==='userlocal')[1];
+  assert.equal(value.string,'Игрок Ёж','the saved settings show the name as text');
+  const read=f=>{const size=f.h.alloc(4),out=f.h.alloc(64);f.h.w32(size,64);
+    assert.equal(f.call('RegQueryValueExA',f.open(),f.h.string('userlocal'),0,0,out,size),0);return f.h.copyOut(out,f.h.u32(size));};
+  assert.deepEqual([...read(first)],[...bytes]);
+  const next=fixture();next.h.virtualFiles.set(REGISTRY_FILE,saved);restoreRegistry(next.h);
+  assert.deepEqual([...read(next)],[...bytes]);
+  // Settings saved by an older runtime kept the bytes but showed them as Windows-1252.
+  value.string=new TextDecoder('windows-1252').decode(bytes.subarray(0,-1));
+  const old=fixture();old.h.virtualFiles.set(REGISTRY_FILE,new TextEncoder().encode(JSON.stringify(state)));restoreRegistry(old.h);
+  assert.deepEqual([...read(old)],[...bytes]);
+});

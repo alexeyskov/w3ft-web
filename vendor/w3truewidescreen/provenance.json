@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/Hr0ffT/W3TrueWidescreen",
+  "revision": "66d6c0cae10aa9f65e3cc8fc4c48e315a0e64e40",
+  "source": "src/W3TrueWidescreen.c",
+  "license": "MIT",
+  "adaptation": "runtime/widescreen.c and tools/widescreen.py adapt the 1.26a UI width, frame anchoring, diagonal-FOV and StretchedConsole layout to statically lifted WASM. WorldFullHeight is disabled: the world retains its original vertical bounds. web/runtime/graphics.mjs applies the clock model's horizontal projection stretch in WebGL instead of D3D8/9. No Windows mix binary, optional video renderer or third-party codecs are included."
+}

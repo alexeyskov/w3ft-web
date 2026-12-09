@@ -2,6 +2,7 @@ import {installKernel} from './kernel.mjs';
 import {installCRT} from './crt.mjs';
 import {installPlatform} from './platform.mjs';
 import {FileOverlay} from './persistence.mjs';
+const sameState=(a,b)=>a===b||!!a&&!!b&&!(a instanceof SharedArrayBuffer)&&!(b instanceof SharedArrayBuffer)&&a.offset===b.offset;
 import {TlsSlots,threadContext} from './thread-state.mjs';
 import {gameResolution,gameGraphics} from './launch-settings.mjs';
 import {bindNativeImport} from './native-imports.mjs';
@@ -32,7 +33,8 @@ export class WarcraftHost {
     this.handlers = new Map(); this.thunks = []; this.thunkKeys = new Map(); this.dataSymbols = new Map();
     this.handles = new Map(); this.nextHandle = 0x100; this.allocations = new Map(); this.freeBlocks = [];
     this.defaultContext = threadContext(1); this.threadContexts = new Map();
-    this.tlsSlots = new TlsSlots(tlsSlots); this.events = []; this.moduleNames = new Map();
+    // A worker gets the TLS indices as an offset into this shared memory.
+    this.tlsSlots = new TlsSlots(tlsSlots&&!(tlsSlots instanceof SharedArrayBuffer)?{buffer:memory.buffer,offset:tlsSlots.offset}:tlsSlots); this.events = []; this.moduleNames = new Map();
     this.extraCalls = new Map(); this.importCounts = new Float64Array(1024);
     this.operations = []; this.started = clock(); this.virtualFiles = new FileOverlay();
     // Last 64 imports, kept without allocating a record for every call.
@@ -46,6 +48,11 @@ export class WarcraftHost {
     this.base = this.exports.wc3_memory_base() >>> 0;
     this.capacity = this.exports.wc3_memory_capacity?.() >>> 0 || this.capacity;
     this.permissionsBase = this.exports.wc3_permissions_pointer?.() >>> 0;
+    // TLS indices move into the WebAssembly memory, where native imports read them.
+    if(typeof this.exports.wc3_tls_slots_pointer==='function'){
+      const slots=new TlsSlots({buffer:this.memory.buffer,offset:this.exports.wc3_tls_slots_pointer()>>>0});
+      this.tlsSlots.words.forEach((value,index)=>{if(value)slots.add(index);});this.tlsSlots=slots;
+    }
     if(this.exports.wc3_cpu_pointer)this.registerContext(this.exports.wc3_cpu_pointer(),1);
     this.commandPointer = this.string(this.commandLine);
     this.dataSymbols.set('msvcr80.dll!_acmdln', this.alloc(4));
@@ -98,10 +105,17 @@ export class WarcraftHost {
   registerContext(cpu,id,buffer) {
     const existing=this.threadContexts.get(cpu>>>0);
     if(existing){
-      if(existing.id!==id||buffer&&existing.buffer!==buffer)throw new GuestFault('Guest CPU already has a different thread context');
+      if(existing.id!==id||buffer&&!sameState(existing.buffer,buffer))throw new GuestFault('Guest CPU already has a different thread context');
       return existing;
     }
-    const context=buffer?threadContext(id,buffer):id===1?this.defaultContext:threadContext(id);
+    let context;
+    if(buffer)context=threadContext(id,buffer instanceof SharedArrayBuffer?buffer:{buffer:this.memory.buffer,offset:buffer.offset});
+    else if(typeof this.exports?.wc3_context_thread_state==='function'){
+      // The state lives in the native context, beside the guest CPU: native
+      // TLS, last-error and critical-section imports use the same words.
+      context=threadContext(id,{buffer:this.memory.buffer,offset:this.exports.wc3_context_thread_state(cpu>>>0,id)>>>0});
+      if(id===1)context.words.set(this.defaultContext.words);
+    }else context=id===1?this.defaultContext:threadContext(id);
     if(id===1)this.defaultContext=context;
     this.threadContexts.set(cpu>>>0,context);return context;
   }

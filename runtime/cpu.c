@@ -17,8 +17,17 @@ __attribute__((noinline)) uint8_t *wc3_mem_check(uint32_t address, size_t bytes)
     if (!g_mem || address > g_mem_size || bytes > g_mem_size - address)
         wc3_cpu_fault(NULL, address, "guest memory access out of range");
 #if WC3_FIXED_GUEST && WC3_GROWING_GUEST
-    if ((uint64_t)WC3_GUEST_BASE + address + bytes > (uint64_t)__builtin_wasm_memory_size(0) * 65536u)
-        wc3_cpu_fault(NULL, address, "guest memory is not committed");
+    uint64_t end = (uint64_t)WC3_GUEST_BASE + address + bytes;
+    if (end > (uint64_t)__builtin_wasm_memory_size(0) * 65536u) {
+        /* A worker can stay inside one WASM call while the broker grows shared
+         * memory. Refresh this instance's size on the slow path: WebKit builds
+         * with a stale size cache can otherwise reject an allocated range.
+         * grow(0) commits no new pages and still rejects a genuinely out of
+         * bounds access; NOACCESS permissions are checked below as usual. */
+        size_t pages = __builtin_wasm_memory_grow(0, 0);
+        if (pages == (size_t)-1 || end > (uint64_t)pages * 65536u)
+            wc3_cpu_fault(NULL, address, "guest memory is not committed");
+    }
 #endif
     if (g_page_access && bytes) {
         uint32_t first = address >> WC3_PAGE_SHIFT;

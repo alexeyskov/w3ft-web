@@ -122,11 +122,11 @@ async def main(url, output, how, who, stage, timeout, randomly=False):
             await asyncio.gather(*(peer.start(lobby['id'], {'width': 800, 'height': 600}) for peer in peers))
             # The host opens a three-player match; both guests join it.
             rows = await runtime_lan_browser.map_list_rows(host.page.request, url)
-            for action in [{'click': [875, 332], 'frames': 8}, {'click': [230, 138], 'frames': 2}, {'text': 'Host', 'frames': 2},
+            for action in [{'click': [875, 332], 'frames': 8}, {'click': [230, 138], 'frames': 2}, {'text': 'Host', 'erase': 20, 'frames': 2},
                            {'click': [398, 710], 'frames': 48}, {'click': [175, rows[FORESTWALK]], 'frames': 8}, {'click': [876, 649], 'frames': 24}]:
                 await host.action(action)
             for guest in (guest1, guest2):
-                for action in [{'click': [875, 332], 'frames': 8}, {'click': [230, 138], 'frames': 2}, {'text': guest.name.title(), 'frames': 2}]:
+                for action in [{'click': [875, 332], 'frames': 8}, {'click': [230, 138], 'frames': 2}, {'text': guest.name.title(), 'erase': 20, 'frames': 2}]:
                     await guest.action(action)
                 await guest.wait('(probe.network.received["30"]||0)>0')
                 await guest.action({'click': [185, 235], 'frames': 5})

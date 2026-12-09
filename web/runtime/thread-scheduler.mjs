@@ -42,7 +42,7 @@ export class GuestThreadScheduler {
       threadId:item.id,clockOrigin:performance.timeOrigin,guestBase:this.host.base,permissionsBase:this.host.permissionsBase,
       processStarted:this.host.started,localImports:item.localImports,
       graphicsBatch:this.host.graphicsBatchRegistry?.buffer,nativeGraphics:this.nativeGraphics,doorbell:this.doorbell.buffer,
-      threadState:this.host.threadContexts.get(item.cpu).buffer,tlsSlots:this.host.tlsSlots.buffer};
+      threadState:this.host.threadContexts.get(item.cpu).buffer,tlsSlots:this.host.tlsSlots.transfer};
   }
   create(entry,arg,flags=0,stackSize=0) {
     if(this.stopped)throw new GuestFault('Guest process has stopped');
@@ -194,7 +194,8 @@ export class GuestThreadScheduler {
     for(let i=Math.max(0,count-24);i<count;i++)trace.push('0x'+this.host.view.getUint32(pointer+(i%128)*4,true).toString(16));
     const pending=rpcStack.map(message=>{const handler=this.host.thunks[message.id];return `${handler?.dll}!${handler?.name}`;});
     let stack=[];try{const esp=this.host.view.getUint32(cpu+16,true);stack=Array.from({length:16},(_,i)=>'0x'+this.host.u32(esp+i*4).toString(16));}catch{}
-    return {id,cpu,entry,state,exitCode,registers,trace,pending,stack};
+    // dispatches: guest control transfers so far (mod 2^32), a measure of the work done.
+    return {id,cpu,entry,state,exitCode,registers,trace,pending,stack,dispatches:count};
   }
   report(){return [...this.retired,...[...this.threads.values()].map(item=>this.snapshot(item))].sort((a,b)=>a.id-b.id);}
 }

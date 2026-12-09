@@ -1312,6 +1312,11 @@ function installWindows(h, {user, gdi, error, fail, writeText, inputString}) {
   for (const [name,count] of [['BitBlt',9],['StretchBlt',11],['TextOutA',5],['TextOutW',5],['CreateDIBitmap',6]]) gdi(name,count,() => fail(`GDI ${name} rendering`));
 }
 
+// Warcraft's ANSI text is UTF-8; anything else is shown as Windows-1252.
+const strictUtf8 = new TextDecoder('utf-8', {fatal: true});
+const ansiText = raw => { try { return strictUtf8.decode(raw); } catch { return new TextDecoder('windows-1252').decode(raw); } };
+// The stored bytes up to their terminator, terminated: ASCII values read back as before.
+const ansiValue = raw => { const end = raw.indexOf(0), out = new Uint8Array((end < 0 ? raw.length : end) + 1); out.set(end < 0 ? raw : raw.subarray(0, end)); return out; };
 function installRegistry(h, {adv, error, writeText, inputString, textBytes}) {
   const roots = new Map([[0x80000000,'classes'],[0x80000001,'user'],[0x80000002,'machine'],[0x80000003,'users'],[0x80000005,'config']]);
   const keys = new Map([...roots.values()].map(name => [name,new Map()]));
@@ -1342,7 +1347,9 @@ function installRegistry(h, {adv, error, writeText, inputString, textBytes}) {
     adv(`RegQueryValueEx${suffix}`,6,([id,name,reserved,type,output,length]) => {
       const path = keyPath(id), values = keys.get(path); if (!values) return 6;
       const value = values.get(inputString(name,wide).toLowerCase()); if (!value) return 2;
-      const data = value.string !== undefined ? textBytes(value.string,wide) : value.data;
+      // An ANSI string reads back as the bytes it was written with: Warcraft
+      // writes its own UTF-8 text (a Cyrillic LAN name) through RegSetValueExA.
+      const data = value.string === undefined ? value.data : wide || value.wide ? textBytes(value.string,wide) : ansiValue(value.data);
       if (type) h.w32(type,value.type);
       if (output && !length) return 87;
       const capacity = length ? h.u32(length) : 0; if (length) h.w32(length,data.length);
@@ -1353,8 +1360,8 @@ function installRegistry(h, {adv, error, writeText, inputString, textBytes}) {
       const values = keys.get(keyPath(id)); if (!values) return 6;
       const value = {type,data:h.copyOut(data,length)};
       if (type === 1 || type === 2) {
-        if (wide) { if (length%2) return 87; let string=''; for(let i=0;i<length/2;i++){const code=h.u16(data+i*2);if(!code)break;string+=String.fromCharCode(code);} value.string=string; }
-        else { const raw=value.data, terminator=raw.indexOf(0); value.string=new TextDecoder('windows-1252').decode(terminator<0?raw:raw.subarray(0,terminator)); }
+        if (wide) { if (length%2) return 87; let string=''; for(let i=0;i<length/2;i++){const code=h.u16(data+i*2);if(!code)break;string+=String.fromCharCode(code);} value.string=string; value.wide=true; }
+        else { const raw=value.data, terminator=raw.indexOf(0); value.string=ansiText(terminator<0?raw:raw.subarray(0,terminator)); }
       }
       const valueName = inputString(name,wide).toLowerCase(), path = keyPath(id); values.set(valueName,value);
       h.registry.changed(path,valueName);

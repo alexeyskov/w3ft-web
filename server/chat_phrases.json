@@ -1,0 +1,43 @@
+{
+  "groups": [
+    {"id": "greetings", "ru": "Приветствия", "en": "Greetings", "phrases": [
+      {"id": "hello", "ru": "Всем привет!", "en": "Hello, everyone!"},
+      {"id": "hello_glhf", "ru": "Привет! Удачной игры!", "en": "Hi! Have a good game!"},
+      {"id": "good_evening", "ru": "Всем доброго вечера!", "en": "Good evening, everyone!"},
+      {"id": "welcome_back", "ru": "С возвращением!", "en": "Welcome back!"},
+      {"id": "bye", "ru": "Всем пока!", "en": "Bye, everyone!"},
+      {"id": "thanks", "ru": "Спасибо!", "en": "Thank you!"}
+    ]},
+    {"id": "games", "ru": "Игра", "en": "Games", "phrases": [
+      {"id": "created_game", "ru": "Я создал игру, присоединяйтесь!", "en": "I've created a game, join in!"},
+      {"id": "anyone_play", "ru": "Кто хочет сыграть?", "en": "Anyone up for a game?"},
+      {"id": "looking_1v1", "ru": "Ищу соперника 1 на 1", "en": "Looking for a 1v1 opponent"},
+      {"id": "looking_2v2", "ru": "Ищу напарника для 2 на 2", "en": "Looking for a 2v2 partner"},
+      {"id": "looking_ffa", "ru": "Кто на FFA?", "en": "Who's up for FFA?"},
+      {"id": "vs_computer", "ru": "Кто со мной против компьютеров?", "en": "Who'll team up with me against the computer?"},
+      {"id": "custom_map", "ru": "Сыграем пользовательскую карту?", "en": "How about a custom map?"},
+      {"id": "dota", "ru": "Собираем DotA, заходите!", "en": "Gathering for DotA, join us!"},
+      {"id": "one_more", "ru": "Нужен ещё один игрок!", "en": "We need one more player!"},
+      {"id": "free_slots", "ru": "Есть свободные места!", "en": "There are free slots!"},
+      {"id": "starting_soon", "ru": "Скоро начинаем!", "en": "Starting soon!"},
+      {"id": "coming", "ru": "Подождите, сейчас зайду!", "en": "Wait for me, I'm coming!"},
+      {"id": "which_lobby", "ru": "В каком вы лобби?", "en": "Which lobby are you in?"},
+      {"id": "join_my_lobby", "ru": "Заходите в моё лобби!", "en": "Come to my lobby!"},
+      {"id": "beginner", "ru": "Я новичок, сыграем спокойно?", "en": "I'm new, shall we play a friendly game?"},
+      {"id": "rematch", "ru": "Реванш?", "en": "Rematch?"}
+    ]},
+    {"id": "reactions", "ru": "Реакции", "en": "Reactions", "phrases": [
+      {"id": "gg", "ru": "GG!", "en": "GG!"},
+      {"id": "glhf", "ru": "Удачи и приятной игры!", "en": "Good luck, have fun!"},
+      {"id": "well_played", "ru": "Хорошо сыграно!", "en": "Well played!"},
+      {"id": "nice", "ru": "Отлично!", "en": "Nice!"},
+      {"id": "haha", "ru": "Ха-ха!", "en": "Haha!"},
+      {"id": "yes", "ru": "Да", "en": "Yes"},
+      {"id": "no", "ru": "Нет", "en": "No"},
+      {"id": "ok", "ru": "Хорошо", "en": "OK"},
+      {"id": "brb", "ru": "Сейчас вернусь", "en": "Be right back"},
+      {"id": "lagging", "ru": "У меня лагает", "en": "I'm lagging"},
+      {"id": "disconnected", "ru": "Извините, меня выкинуло", "en": "Sorry, I got disconnected"}
+    ]}
+  ]
+}
