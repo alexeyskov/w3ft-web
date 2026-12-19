@@ -12,7 +12,7 @@ const INSTALL = 'C:\\Warcraft III';
 const utf8 = new TextEncoder();
 const fail = operation => { throw new GuestFault(`${operation} requires an unimplemented guest service`); };
 
-export function installKernel(h) {
+export function installKernel(h, ansiCodePage = 1252) {
   const add = (name, count, fn) => h.add('kernel32.dll', name, count, fn);
   const user = (name, count, fn) => h.add('user32.dll', name, count, fn);
   const gdi = (name, count, fn) => h.add('gdi32.dll', name, count, fn);
@@ -23,6 +23,13 @@ export function installKernel(h) {
   const mappingFiles = new Map(), mappingViews = new Map(), mappingAccess = new Map();
   let currentDirectory = '', errorMode = 0;
   const directories = new Set(['', 'maps', 'save', 'replay', 'profiles']);
+  // Guest workers answer repeated GetFileAttributesA and _fullpath calls
+  // themselves while this version stays the same (file-probes.mjs): it
+  // advances with every change of files, folders or the current directory.
+  h.fileVersion ??= new Int32Array(typeof SharedArrayBuffer === 'function' ? new SharedArrayBuffer(4) : new ArrayBuffer(4));
+  const filesChanged = () => { Atomics.add(h.fileVersion, 0, 1); };
+  h.virtualFiles.keysChanged = filesChanged;
+  const addFolder = key => { if (!directories.has(key)) { directories.add(key); filesChanged(); } };
   const inputString = (pointer, wide) => wide ? h.wide(pointer) : h.cstr(pointer);
   for(const[suffix,wide]of[['A',false],['W',true]])user(`MessageBox${suffix}`,4,([window,text,caption,flags])=>{
     const details={window,text:inputString(text,wide),caption:inputString(caption,wide),flags};
@@ -98,8 +105,13 @@ export function installKernel(h) {
       return error(487);
     }
     const length = Math.ceil(size / 4096) * 4096, pointer = h.allocAligned(length, flags & 0x2000 ? 65536 : 4096);
-    const region={size:length,protection,pages:new Map()};virtual.set(pointer,region);h.protect(pointer,length,0);
-    if(flags&0x1000)commit(pointer,region,pointer,pointer+length);return pointer;
+    const region={size:length,protection,pages:new Map()};virtual.set(pointer,region);
+    if(!(flags&0x1000)){h.protect(pointer,length,0);return pointer;}
+    // Reserved and committed at once: allocate() has zeroed the range and
+    // left it accessible, so only no-access pages change, in one call.
+    for(let offset=0;offset<length;offset+=4096)region.pages.set(offset,protection);
+    if(protection===1)h.protect(pointer,length,0);
+    return pointer;
   });
   add('VirtualFree', 3, ([address, size, flags]) => {
     if(flags===0x8000&&size===0){const region=virtual.get(address);if(!region)return error(487);h.protect(address,region.size,0);h.free(address);virtual.delete(address);return 1;}
@@ -298,14 +310,12 @@ export function installKernel(h) {
   add('UnhandledExceptionFilter', 1, () => fail('Windows exception dispatch'));
 
   const environment = new Map([['PATH', INSTALL], ['TEMP', `${INSTALL}\\Temp`], ['TMP', `${INSTALL}\\Temp`], ['USERNAME', 'Player'], ['WINDIR', 'C:\\Windows']]);
-  // The virtual Windows installation uses en-US, consistent with its ANSI
-  // code page and registry defaults. Thread locale is independently mutable.
+  // The virtual Windows locale is en-US. The ANSI code page used for
+  // localized filenames is selected separately for the game edition.
   for(const name of ['GetUserDefaultLCID','GetSystemDefaultLCID','GetUserDefaultLangID','GetSystemDefaultLangID','GetUserDefaultUILanguage','GetSystemDefaultUILanguage'])add(name,0,()=>0x409);
   add('GetThreadLocale',0,()=>h.threadContext.locale||0x409);
   add('SetThreadLocale',1,([locale])=>{if(locale!==0x409&&locale!==0x400&&locale!==0x800)return error(87);h.threadContext.locale=0x409;return 1;});
-  // The virtual Windows environment uses en-US/CP1252, consistently with
-  // GetUserDefaultLCID, GetACP and SetThreadLocale. Game asset language is
-  // independent. These are NLS strings, including the terminating character.
+  // NLS strings for the en-US locale, including the terminating character.
   const localeStrings=new Map([
     [1,'0409'],[2,'English (United States)'],[3,'ENU'],[4,'English'],[5,'1'],[6,'United States'],[7,'USA'],[8,'United States'],
     [9,'0409'],[10,'1'],[11,'437'],[12,','],[13,'1'],[14,'.'],[15,','],[16,'3;0'],[17,'2'],[18,'1'],[19,'0123456789'],
@@ -496,7 +506,7 @@ export function installKernel(h) {
   add('SizeofResource',2,([base,id])=>{const item=h.getHandle(id,'resource');return item&&(!base||base===item.base)?item.size:error(6);});
   add('FreeResource',1,()=>0); // Win32 resource mappings remain owned by the module.
 
-  const codepage = cp => cp===0?1252:cp===1?437:cp;
+  const codepage = cp => cp===0?ansiCodePage:cp===1?437:cp;
   const oemHigh='ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ';
   const decoder = (cp,fatal=false) => {
     cp=codepage(cp);
@@ -511,7 +521,7 @@ export function installKernel(h) {
   };
   const rawWide = (pointer,length) => {if(length===0xffffffff)return h.wide(pointer)+'\0';let value='';h.check(pointer,length*2);for(let i=0;i<length;i++)value+=String.fromCharCode(h.u16(pointer+i*2));return value;};
   const rawAnsi = (pointer,length) => {if(length===0xffffffff){let size=0;while(h.u8(pointer+size)){if(++size>1048576)throw new GuestFault('Unterminated encoding input');}length=size+1;}return h.copyOut(pointer,length);};
-  add('GetACP',0,()=>1252);
+  add('GetACP',0,()=>ansiCodePage);
   add('GetOEMCP',0,()=>437);
   add('MultiByteToWideChar',6,([cp,flags,input,length,output,capacity])=>{
     if(!input||!length)return error(87);let value;try{value=decoder(cp,!!(flags&8)).decode(rawAnsi(input,length));}catch(problem){if(problem instanceof GuestFault)throw problem;return error(1113);}
@@ -551,20 +561,32 @@ export function installKernel(h) {
   // A hidden entry ({path, hidden:true}) opens by its exact path but is not
   // listed in a folder that has visible content: old save games still find
   // maps recorded under a former folder that the map list no longer shows.
-  const entries = () => {
-    const result = new Map(), hidden = new Set();
+  // The installation's list (game-files.mjs) is fixed for a session; only the
+  // guest's own files (h.virtualFiles) change. Storm asks for a file's
+  // attributes before it opens it, many times a second in a long game, so the
+  // listed part is indexed once: files, hidden entries and every folder.
+  let listed = null;
+  const listedFiles = () => {
+    if (listed?.source === h.listFiles) return listed;
+    const files = new Map(), hidden = new Set(), folders = new Set();
     for (const value of h.listFiles()) {
-      const path = typeof value === 'string' ? value : value.path; if (typeof path !== 'string') continue;
-      const key = path.replaceAll('\\', '/').toLowerCase(); result.set(key, path);
+      const path = typeof value === 'string' ? value : value?.path; if (typeof path !== 'string') continue;
+      const key = path.replaceAll('\\', '/').toLowerCase(); files.set(key, path);
       if (value.hidden === true) hidden.add(key); else hidden.delete(key);
     }
+    for (const key of files.keys()) for (let slash = key.indexOf('/'); slash >= 0; slash = key.indexOf('/', slash + 1)) folders.add(key.slice(0, slash));
+    listed = {source: h.listFiles, files, hidden, folders};
+    return listed;
+  };
+  const entries = () => {
+    const {files, hidden: listedHidden} = listedFiles(), result = new Map(files), hidden = new Set(listedHidden);
     for (const key of h.virtualFiles.keys()) { result.set(key, key); hidden.delete(key); }
     result.hidden = hidden;
     return result;
   };
   const info = key => {
     if (h.virtualFiles.has(key)) return {path: key, size: h.virtualFiles.get(key).length};
-    const path = entries().get(key); if (path === undefined) return null;
+    const path = listedFiles().files.get(key); if (path === undefined) return null;
     if (h.fileSize) return {path, size: h.fileSize(path)};
     const data = h.readFile(path); if (!(data instanceof Uint8Array)) return null;
     return {path, size: data.length, data};
@@ -681,9 +703,20 @@ export function installKernel(h) {
     if(view.private){h.protect(view.segment.base,view.segment.allocated,0);h.free(view.segment.base);}else permissionsForSegment(view.segment);
     releaseMapping(view.object);return 1;
   });
-  const directoryExists = key => directories.has(key) || [...entries().keys()].some(path => path.startsWith(key ? key + '/' : ''));
+  const currentPath = () => INSTALL + (currentDirectory ? '\\' + currentDirectory.replaceAll('/', '\\') : '');
+  // _fullpath (crt.mjs) reads it without a guest buffer.
+  h.currentDirectoryPath = currentPath;
+  const directoryExists = key => {
+    if (directories.has(key)) return true;
+    const {files, folders} = listedFiles();
+    if (!key) return files.size > 0 || h.virtualFiles.size > 0;
+    if (folders.has(key)) return true;
+    const prefix = key + '/';
+    for (const path of h.virtualFiles.keys()) if (path.startsWith(prefix)) return true;
+    return false;
+  };
   // A folder does not disappear with its last file, as on a real disk.
-  const keepFolders = key => { const parts = key.split('/'); for (let i = 1; i < parts.length; i++) directories.add(parts.slice(0, i).join('/')); };
+  const keepFolders = key => { const parts = key.split('/'); for (let i = 1; i < parts.length; i++) addFolder(parts.slice(0, i).join('/')); };
   const createFile = (args, wide) => {
     const [name, access, sharing, security, disposition, flags] = args;
     let key; try { key = pathKey(inputString(name, wide)); } catch { return error(5, INVALID); }
@@ -703,9 +736,9 @@ export function installKernel(h) {
   for (const [suffix, wide] of [['A', false], ['W', true]]) {
     add(`CreateFile${suffix}`, 7, args => createFile(args, wide));
     add(`GetFileAttributes${suffix}`, 1, ([name]) => { let key; try { key = pathKey(inputString(name, wide)); } catch { return error(5, INVALID); } return info(key) ? 0x80 : directoryExists(key) ? 0x10 : error(2, INVALID); });
-    add(`CreateDirectory${suffix}`, 2, ([name]) => { let key; try { key = pathKey(inputString(name, wide)); } catch { return error(5); } if (directoryExists(key) || info(key)) return error(183); directories.add(key); return 1; });
-    add(`SetCurrentDirectory${suffix}`, 1, ([name]) => { let key; try { key = pathKey(inputString(name, wide)); } catch { return error(5); } if (!directoryExists(key)) return error(3); currentDirectory = key; return 1; });
-    add(`GetCurrentDirectory${suffix}`, 2, ([length, output]) => { const path = INSTALL + (currentDirectory ? '\\' + currentDirectory.replaceAll('/', '\\') : ''); if (length <= path.length) return path.length + 1; writeText(output, path, length, wide); return path.length; });
+    add(`CreateDirectory${suffix}`, 2, ([name]) => { let key; try { key = pathKey(inputString(name, wide)); } catch { return error(5); } if (directoryExists(key) || info(key)) return error(183); addFolder(key); return 1; });
+    add(`SetCurrentDirectory${suffix}`, 1, ([name]) => { let key; try { key = pathKey(inputString(name, wide)); } catch { return error(5); } if (!directoryExists(key)) return error(3); if (currentDirectory !== key) { currentDirectory = key; filesChanged(); } return 1; });
+    add(`GetCurrentDirectory${suffix}`, 2, ([length, output]) => { const path = currentPath(); if (length <= path.length) return path.length + 1; writeText(output, path, length, wide); return path.length; });
     add(`DeleteFile${suffix}`, 1, ([name]) => { let key; try { key = pathKey(inputString(name, wide)); } catch { return error(5); } if(mappingAlive(key))return error(5);if (!h.virtualFiles.has(key)) return error(info(key) ? 5 : 2); keepFolders(key); h.virtualFiles.delete(key); return 1; });
     // Deleting a profile in Warcraft removes its files, then save\<profile>.
     add(`RemoveDirectory${suffix}`, 1, ([name]) => {
@@ -716,7 +749,7 @@ export function installKernel(h) {
       const prefix = key + '/';
       if ([...entries().keys(), ...directories].some(path => path.startsWith(prefix))) return error(145); // ERROR_DIR_NOT_EMPTY
       if (currentDirectory === key || currentDirectory.startsWith(prefix)) return error(32); // in use
-      directories.delete(key); return 1;
+      directories.delete(key); filesChanged(); return 1;
     });
     // Leaving a network game writes the replay to a temporary file, then moves
     // it to Replay\LastReplay.w3g. Files of the installation are read-only.
@@ -841,7 +874,16 @@ export function installKernel(h) {
   add('SetHandleCount', 1, ([count]) => count);
   add('GetFileTime', 4, ([id, creation, access, modified]) => { const item = h.getHandle(id, 'file'); if (!item) return 0; for (const pointer of [creation, access, modified]) if (pointer) qword(pointer, item.time ?? 0n); return 1; });
   add('SetFileTime', 4, ([id, creation, access, modified]) => { const item = h.getHandle(id, 'file'); if (!item || !item.writing) return error(5); if (modified) item.time = readQword(modified); return 1; });
-  const writeFind = (output, item) => { h.zero(output, 320); h.w32(output, item.directory ? 0x10 : 0x80); const size = item.directory ? 0 : info(item.path)?.size || 0; h.w32(output + 28, Math.floor(size / 0x100000000)); h.w32(output + 32, size); h.writeString(output + 44, item.name, 260); };
+  const writeFind = (output, item) => {
+    h.zero(output, 320); h.w32(output, item.directory ? 0x10 : 0x80);
+    const size = item.directory ? 0 : info(item.path)?.size || 0;
+    h.w32(output + 28, Math.floor(size / 0x100000000)); h.w32(output + 32, size);
+    // CreateFileA names enter the overlay through h.cstr (Windows-1252).
+    // Return the same bytes so the game can reopen a localized quicksave.
+    if (h.virtualFiles.has(item.path) && /[^\x00-\x7f]/.test(item.name)) {
+      h.copyIn(output + 44, encodeText(item.name, 1252).data.subarray(0, 259));
+    } else h.writeString(output + 44, item.name, 260);
+  };
   add('FindFirstFileA', 2, ([name, output]) => {
     let pattern; try { pattern = pathKey(h.cstr(name)); } catch { return error(5, INVALID); }
     const slash = pattern.lastIndexOf('/'), parent = slash < 0 ? '' : pattern.slice(0, slash), wildcard = pattern.slice(slash + 1);
@@ -856,7 +898,13 @@ export function installKernel(h) {
   add('FindClose', 1, ([id]) => { if (!h.getHandle(id, 'find')) return 0; h.handles.delete(id); return 1; });
   add('GetDriveTypeA', 1, ([root]) => !root || /^c:/i.test(h.cstr(root)) ? 3 : 1);
   add('GetLogicalDriveStringsA', 2, ([length, output]) => { if (length < 5) return 5; h.copyIn(output, Uint8Array.of(67,58,92,0,0)); return 4; });
-  add('GetDiskFreeSpaceA', 5, ([root, sectors, bytes, free, total]) => { if (root && !/^c:/i.test(h.cstr(root))) return error(15); h.w32(sectors, 8); h.w32(bytes, 512); h.w32(free, 32768); h.w32(total, 32768); return 1; });
+  // 1 GiB free of 1 GiB (8 × 512-byte sectors × 262144 clusters). Before a
+  // save, game.dll serializes the game in memory and refuses with
+  // PROFILE_NEEDDISKSPACE ("not enough space left on disk") unless that size
+  // is below the free space; late in a long Footmen game it is over 128 MiB,
+  // although the saved .w3z is about 22 MB. Storm's CD check hashes the free
+  // cluster count: 32768 and 262144 both leave it at "not the CD".
+  add('GetDiskFreeSpaceA', 5, ([root, sectors, bytes, free, total]) => { if (root && !/^c:/i.test(h.cstr(root))) return error(15); h.w32(sectors, 8); h.w32(bytes, 512); h.w32(free, 262144); h.w32(total, 262144); return 1; });
 
   installWindows(h, {user, gdi, error, fail, writeText, inputString});
   installRegistry(h, {adv, error, writeText, inputString, textBytes});

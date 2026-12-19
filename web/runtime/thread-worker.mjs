@@ -1,6 +1,7 @@
 import {WarcraftHost, GuestFault} from './host.mjs';
 import {GuestCallProxy, serializeGuestError} from './thread-rpc.mjs';
 import {localImportDispatcher} from './worker-fast.mjs';
+import {FileProbes} from './file-probes.mjs';
 import {GraphicsCommandQueue,GRAPHICS_NATIVE_FLUSH} from './graphics-batch.mjs';
 import {webkitCollectorNudge} from './webkit-gc.mjs';
 
@@ -26,7 +27,7 @@ export async function runThread(options, postFn = message => globalThis.postMess
     const host = new WarcraftHost({memory, log, clock,tlsSlots:options.tlsSlots});
     host.blockingWaits = true; // Atomics.wait is allowed here, not in the broker.
     const imports = host.imports();
-    let local=null,batch=null;
+    let local=null,batch=null,probes=null;
     // Queued GL work is handed to the broker asynchronously (callback return,
     // thread exit, swaps); the broker executes it before any graphics import.
     const flush=()=>{if(batch)exports.wc3_graphics_flush?.(cpu);batch?.submit();};
@@ -39,8 +40,11 @@ export async function runThread(options, postFn = message => globalThis.postMess
         batch.appendNative(exports.wc3_graphics_pointer()>>>0,exports.wc3_graphics_bytes()>>>0);return;
       }
       if(batch?.enqueue(id,context)||local?.(id,context))return;
+      const probe=probes?.before(id,context);
+      if(probe===true)return;
       rpc.call(id,context,batch?.syncPoint());
       batch?.afterSync(id,context);
+      if(probe)probes.after(probe,context);
       } finally { host.leaveImportViews(); }
     };
     // Safari only (webkit-gc.mjs): this worker never returns to its event loop,
@@ -67,6 +71,7 @@ export async function runThread(options, postFn = message => globalThis.postMess
     host.capacity=exports.wc3_memory_capacity?.()>>>0||host.capacity;
     host.started=options.processStarted??host.started;host.registerContext(cpu,threadId,options.threadState);
     if(options.localImports)local=localImportDispatcher(host,options.localImports,cpu);
+    if(options.localImports&&options.fileVersion instanceof SharedArrayBuffer)probes=new FileProbes(host,options.localImports,options.fileVersion,cpu);
     if(options.graphicsBatch)batch=new GraphicsCommandQueue(host,options.graphicsBatch,{post:postFn,framesInFlight:options.framesInFlight??1});
     // Native STATE recording remains opt-in: fewer WASM/JS crossings did not
     // reduce total CPU work in the real saved-game benchmark on Metal.

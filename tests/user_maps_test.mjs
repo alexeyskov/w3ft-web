@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {StoredFile,mapChanges,saveSnapshot,isUserMap} from '../web/runtime/persistence.mjs';
+import {StoredFile,mapChanges,saveSnapshot,isUserMap,mountUserFiles} from '../web/runtime/persistence.mjs';
 import {WarcraftHost} from '../web/runtime/host.mjs';
 
 // A map's first bytes: HM3W, an unused word, the title, flags and player count.
@@ -11,8 +11,8 @@ function hm3w(title,players=4,size=512){
   return bytes;
 }
 
-function fixture(){
-  const h=new WarcraftHost({memory:new WebAssembly.Memory({initial:16}),listFiles:()=>[]});
+function fixture(language){
+  const h=new WarcraftHost({memory:new WebAssembly.Memory({initial:16}),listFiles:()=>[],language});
   h.base=0;let next=0x10000;h.exports={wc3_guest_alloc:n=>{const p=next;next+=n;return p;}};
   const call=(name,...args)=>h.handlers.get('kernel32.dll!'+name).fn(args);
   return {h,call};
@@ -66,6 +66,47 @@ test('Maps/Download goes to the map store, not the saves, and stored maps open, 
   // A launcher without a map store keeps them with the saves, as before.
   assert.deepEqual(saveSnapshot(h,{full:true}).files.map(f=>f.path).sort(),['maps/download/other.w3x','save/profile/a.w3z']);
   assert.ok(isUserMap('maps/download/x.w3m')&&!isUserMap('maps/download/sub/x.w3x')&&!isUserMap('maps/custom/x.w3x')&&!isUserMap('maps/download/x.txt'));
+});
+
+test('Campaigns are visible in single player, separate from LAN maps and save data',()=>{
+  const {h,call}=fixture(),data=new Blob([hm3w('Prologue')]);
+  const files=['Prologue.W3N','Test.w3x','../escape.w3n','other\\bad.w3n','C:bad.w3n','other.zip'].map(path=>({path,data}));
+  files.push({path:'invalid.w3n',data:new Uint8Array(8)});
+  assert.deepEqual(mountUserFiles(h.virtualFiles,files),{maps:1,campaigns:1});
+  assert.deepEqual([...h.virtualFiles.keys()],['campaigns/prologue.w3n','maps/download/test.w3x']);
+  assert.equal(call('GetFileAttributesA',h.string('Campaigns')),0x10);
+  const found=h.alloc(320),handle=call('FindFirstFileA',h.string('Campaigns\\*.w3n'),found);
+  assert.notEqual(handle,0xffffffff);
+  assert.equal(h.cstr(found+44),'prologue.w3n');
+  assert.equal(h.u32(found+32),data.size);
+  call('FindClose',handle);
+  h.virtualFiles.checkpoint();
+  const path='save/profile1/prologue.w3p';
+  h.virtualFiles.set(path,Uint8Array.of(1));
+  assert.deepEqual(saveSnapshot(h,{full:true,separateMaps:true}).files.map(f=>f.path),[path]);
+  h.virtualFiles.delete('campaigns/prologue.w3n');
+  assert.deepEqual(saveSnapshot(h,{separateMaps:true}),{files:[{path,data:Uint8Array.of(1)}],deleted:[]});
+  assert.deepEqual(mapChanges(h),{files:[],deleted:[]});
+});
+
+test('FindFirstFileA returns localized quicksave bytes that CreateFileA can reopen',()=>{
+  const {h,call}=fixture('ru'),found=h.alloc(320);
+  const name=Uint8Array.of(0xe1,0xfb,0xf1,0xf2,0xf0,0xee,0xe5,46,119,51,122,0); // быстрое.w3z in CP1251
+  const input=h.alloc(name.length);
+  h.copyIn(input,name);
+  const open=(ptr,access,mode)=>call('CreateFileA',ptr,access,1,0,mode,0,0);
+  const created=open(input,0x40000000,2);
+  assert.notEqual(created,0xffffffff);
+  call('CloseHandle',created);
+  assert.notEqual(call('FindFirstFileA',h.string('*.w3z'),found),0xffffffff);
+  assert.deepEqual(h.copyOut(found+44,name.length),name);
+  const wide=h.alloc(128);
+  assert.equal(call('GetACP'),1251);
+  assert.equal(call('MultiByteToWideChar',call('GetACP'),0,found+44,0xffffffff,wide,64),name.length);
+  assert.equal(h.wide(wide),'быстрое.w3z');
+  const absolute=h.alloc(260);
+  assert.equal(h.handlers.get('msvcr80.dll!_fullpath').fn([absolute,found+44,260]),absolute);
+  assert.notEqual(open(absolute,0x80000000,3),0xffffffff);
 });
 
 // W3GS_MAPCHECK as a LAN host sends it: path, size, map info, CRC and SHA-1.

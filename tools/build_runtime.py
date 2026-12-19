@@ -615,6 +615,8 @@ def build(args):
                      "liftDirectory": str(module["folder"].relative_to(ROOT)) if module["folder"].is_relative_to(ROOT) else str(module["folder"]),
                      "symbol": f"wc3_{module['name']}",
                      "image_base": module["report"]["image_base"],
+                     **({"jump_table_sites": module["report"]["jump_table_sites"]}
+                        if "jump_table_sites" in module["report"] else {}),
                      "functions": module["report"]["generated_functions"],
                      "unsupported_instructions": module["report"]["unsupported_instructions"]}
                     for module in modules],

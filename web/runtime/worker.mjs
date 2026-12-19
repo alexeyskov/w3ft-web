@@ -8,7 +8,7 @@ import {WorkerAudio} from './audio-bridge.mjs';
 import {createOfflineNetwork} from './network-local.mjs';
 import {GuestThreadScheduler} from './thread-scheduler.mjs';
 import {WorkerVideo} from './video-bridge.mjs';
-import {saveSnapshot,takeScreenshots,isScreenshot,restoreRegistry,mapChanges,isUserMap,StoredFile,USER_MAPS} from './persistence.mjs';
+import {saveSnapshot,takeScreenshots,isScreenshot,restoreRegistry,mapChanges,isUserMap,mountUserFiles} from './persistence.mjs';
 import {webkitCollectorNudge} from './webkit-gc.mjs';
 import {sourceFiles,describeNetwork} from './game-files.mjs';
 import {GRAPHICS_SETTINGS} from './launch-settings.mjs';
@@ -123,7 +123,7 @@ async function boot(options) {
     if(options.canvas&&options.resolution){options.canvas.width=options.resolution.width;options.canvas.height=options.resolution.height;}
     const graphics=options.canvas?new FixedFunctionGL(options.canvas,{debugChecks:!!options.graphicsDebugChecks,legacyClampToEdge:options.legacyClampToEdge!==false,nativeTextureShader:options.nativeTextureShader!==false,streamingBuffers:!!options.streamingBuffers}):null;
     gameFiles=sourceFiles(entries,disk,{log,downloads});
-    engine=await createRuntime({wasm,profile,images,...gameFiles,log,graphics,video,
+    engine=await createRuntime({wasm,profile,images,...gameFiles,log,graphics,video,language:options.language,
       audio:new WorkerAudio({trace:()=>engine?.host.history.slice(-16)||[]}),network,resolution:options.resolution,graphicsSettings:options.graphicsSettings,
       allowLocalFiles:entries.some(e=>/^fonts\//i.test(e.path)),commandLine:options.commandLine||'war3.exe -opengl -window'});
     if(stopped)return;
@@ -151,11 +151,11 @@ async function boot(options) {
     engine.host.strictFinish=!!options.strictFinish;
     // Screenshots never belong to the saves (persistence.mjs); old ones stay out.
     for(const file of options.savedFiles||[])if(!isScreenshot(file.path))engine.host.virtualFiles.set(file.path.toLowerCase(),new Uint8Array(file.data));
-    // The player's maps (the launcher's map store) join the server's in
-    // Warcraft's download folder; their bytes stay in browser storage.
-    const userMaps=(options.userMaps||[]).filter(map=>map?.data instanceof Blob&&isUserMap(USER_MAPS+map.path));
-    for(const map of userMaps)engine.host.virtualFiles.set((USER_MAPS+map.path).toLowerCase(),new StoredFile(map.data));
-    if(options.separateMaps)log(`Mounted ${userMaps.length} maps of this browser in Maps/Download`);
+    const mounted=mountUserFiles(engine.host.virtualFiles,options.userMaps||[]);
+    if(options.separateMaps){
+      log(`Mounted ${mounted.maps} maps of this browser in Maps/Download`);
+      log(`Mounted ${mounted.campaigns} campaigns of this browser in Campaigns`);
+    }
     restoreRegistry(engine.host);
     engine.host.virtualFiles.checkpoint();
     postMessage({type:'linked',modules:engine.modules});

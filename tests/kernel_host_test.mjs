@@ -62,6 +62,16 @@ invoke('VirtualAlloc',[reserved+4096,4096,0x1000,4]);assert.equal(h.u8(reserved+
 const previousProtection=pointer(4);assert.equal(invoke('VirtualProtect',[reserved+4096,4096,1,previousProtection]),1);assert.equal(h.u32(previousProtection),4);assert.throws(()=>h.u8(reserved+4096),GuestFault);
 assert.equal(invoke('VirtualProtect',[reserved+4096,4096,4,previousProtection]),1);assert.equal(h.u32(previousProtection),1);
 assert.equal(invoke('VirtualFree',[reserved,0,0x8000]),1);assert.throws(()=>h.u8(reserved),GuestFault);
+// Reserve and commit in one call: zeroed, every page committed, no-access honoured.
+for(const [protection,access] of [[4,true],[0x40,true],[1,false]]){
+  const scratch=h.alloc(3*4096);h.bytes.fill(0x5a,h.check(scratch,3*4096),h.check(scratch,3*4096)+3*4096);h.free(scratch);
+  const both=invoke('VirtualAlloc',[0,2*4096+5,0x3000,protection]);assert.equal(both%4096,0);
+  if(access){for(const offset of [0,4096,2*4096,3*4096-1])assert.equal(h.u8(both+offset),0);h.w8(both+3*4096-1,1);}
+  else assert.throws(()=>h.u8(both+4096),GuestFault);
+  for(const offset of [0,4096,2*4096]){assert.equal(invoke('VirtualQuery',[both+offset,query,28]),28);assert.equal(h.u32(query+16),0x1000);assert.equal(h.u32(query+20),protection);}
+  assert.equal(h.u32(query+12),4096);assert.equal(invoke('VirtualQuery',[both,query,28]),28);assert.equal(h.u32(query+12),3*4096,'one committed run');
+  assert.equal(invoke('VirtualFree',[both,0,0x8000]),1);assert.throws(()=>h.u8(both),GuestFault);
+}
 
 const event=invoke('CreateEventA',[0,0,1,0]);assert.equal(invoke('WaitForSingleObject',[event,0]),0);assert.equal(invoke('WaitForSingleObject',[event,0]),258);
 assert.throws(()=>invoke('WaitForSingleObject',[event,0xffffffff]),GuestFault);
@@ -350,4 +360,19 @@ assert.equal(invoke('GetLocaleInfoA',[0x409,1|0x20000000,localeBuffer,4]),4);ass
 assert.equal(invoke('GetLocaleInfoW',[0x409,7,localeBuffer,4]),4);assert.equal(h.wide(localeBuffer),'USA');
 assert.equal(invoke('GetLocaleInfoA',[0x409,7|0x20000000,localeBuffer,64]),0);assert.equal(h.lastError,1004);
 assert.equal(invoke('GetLocaleInfoA',[0xffff,7,localeBuffer,64]),0);assert.equal(h.lastError,87);
+// A late save of a long Footmen game needs more than 128 MiB (game.dll's
+// estimate), so 1 GiB is reported. Storm.dll's CD check (0x15017a2f) folds
+// (flags&4)^"WC3V"^free^bytesPerSector^driveType to 16 bits; it must stay
+// away from the CD's 0x1f00 and 0x805.
+{
+  const disk=h.alloc(16);
+  assert.equal(invoke('GetDiskFreeSpaceA',[string('C:\\'),disk,disk+4,disk+8,disk+12]),1);
+  const [sectors,bytes,free,total]=[0,4,8,12].map(offset=>h.u32(disk+offset));
+  assert.equal(sectors*bytes*free,1024*1024*1024);assert.equal(free,total);
+  const volumeFlags=h.alloc(4),fileSystem=h.alloc(260);
+  assert.equal(invoke('GetVolumeInformationA',[string('C:\\'),0,0,0,0,volumeFlags,fileSystem,260]),1);
+  const fold=(h.u32(volumeFlags)&4)^h.u32(fileSystem)^free^bytes^invoke('GetDriveTypeA',[string('C:\\')]),cd=(fold>>>16^fold)&0xffff;
+  assert.ok(cd!==0x1f00&&cd!==0x805,`Storm CD check 0x${cd.toString(16)}`);
+  assert.equal(invoke('GetDiskFreeSpaceA',[string('D:\\'),disk,disk+4,disk+8,disk+12]),0);assert.equal(h.lastError,15);
+}
 console.log('kernel_host_test: heap, TLS, atomics, synchronization, files/ranges, registry, locales, windows/messages and explicit unsupported services passed');

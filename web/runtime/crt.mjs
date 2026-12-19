@@ -66,10 +66,18 @@ export function installCRT(h) {
   const errno=code=>{const context=h.threadContext;if(!context.crtErrno)context.crtErrno=h.alloc(4);if(code!==undefined)h.w32(context.crtErrno,code);return context.crtErrno;};
   add('_errno',0,()=>errno());
   add('_fullpath',3,([out,path,capacity])=>{
-    const scratch=h.alloc(32768);let cwd;
-    try{h.handlers.get('kernel32.dll!GetCurrentDirectoryA').fn([32768,scratch]);cwd=h.cstr(scratch);}
-    finally{h.free(scratch);}
-    let value=path?h.cstr(path):'';value=value.replaceAll('/','\\');
+    // Storm resolves a path before it looks for a loose file: for each sound
+    // it plays, so no guest buffer is taken from the heap for it each time.
+    // The same text as GetCurrentDirectoryA written and read back as bytes.
+    let cwd;
+    if(h.currentDirectoryPath){cwd=h.currentDirectoryPath();if(/[^\x00-\x7f]/.test(cwd))cwd=String.fromCharCode(...new TextEncoder().encode(cwd));}
+    else{
+      const scratch=h.alloc(32768);
+      try{h.handlers.get('kernel32.dll!GetCurrentDirectoryA').fn([32768,scratch]);cwd=byteString(scratch);}
+      finally{h.free(scratch);}
+    }
+    // Narrow paths must round-trip the game's bytes, including .w3z names.
+    let value=path?byteString(path):'';value=value.replaceAll('/','\\');
     if(!value)value=cwd;
     if(value.startsWith('\\\\'))throw new GuestFault('UNC fullpath resolution is unsupported');
     if(/^[A-Za-z]:/.test(value)){
@@ -83,9 +91,9 @@ export function installCRT(h) {
       if(!part||part==='.')continue;if(part==='..'){parts.pop();continue;}
       if(/[\x00-\x1f:]/.test(part)){errno(22);return 0;}parts.push(part);
     }
-    const full=value.slice(0,2).toUpperCase()+'\\'+parts.join('\\'),needed=new TextEncoder().encode(full).length+1;
+    const full=value.slice(0,2).toUpperCase()+'\\'+parts.join('\\'),needed=full.length+1;
     if(!out){out=h.alloc(needed);capacity=needed;}
-    if(capacity<needed){errno(34);return 0;}h.writeString(out,full,capacity);return out;
+    if(capacity<needed){errno(34);return 0;}writeBytes(out,full);return out;
   });
   const stOffsets=()=>({st:h.exports.wc3_cpu_st_offset(),top:h.exports.wc3_cpu_top_offset()});
   const stRead=index=>{const o=stOffsets(),top=h.view.getInt32(h.currentCPU+o.top,true);return h.view.getFloat64(h.currentCPU+o.st+((top+index)&7)*8,true);};

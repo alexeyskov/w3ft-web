@@ -20,6 +20,9 @@ const kernel=new Set(['InterlockedIncrement','InterlockedDecrement','Interlocked
   'GetLastError','SetLastError','TlsGetValue','TlsSetValue',
   // The lock state is the guest CRITICAL_SECTION itself (thread-services.mjs).
   'InitializeCriticalSection','InitializeCriticalSectionAndSpinCount','EnterCriticalSection','TryEnterCriticalSection','LeaveCriticalSection','DeleteCriticalSection']);
+// The same formatter as sprintf: Storm builds a loose-file path with it for
+// each sound the game plays.
+const user=new Set(['wsprintfA','wvsprintfA']);
 
 export function localImportDispatcher(host,{descriptors,counters},cpu){
   if(!Array.isArray(descriptors)||!(counters instanceof SharedArrayBuffer)||counters.byteLength!==descriptors.length*4)
@@ -28,7 +31,7 @@ export function localImportDispatcher(host,{descriptors,counters},cpu){
   host.thunks=descriptors.map((descriptor,id)=>{
     if(!descriptor)return null;
     const {dll,name,argc,convention}=descriptor,key=dll.toLowerCase(),handler=host.handlers.get(key+'!'+name);
-    if(!(key==='msvcr80.dll'&&crt.has(name)||key==='kernel32.dll'&&kernel.has(name)))return null;
+    if(!(key==='msvcr80.dll'&&crt.has(name)||key==='kernel32.dll'&&kernel.has(name)||key==='user32.dll'&&user.has(name)))return null;
     if(!handler||handler.argc!==argc||handler.convention!==convention)throw new GuestFault('Local import ABI mismatch',{dll,name});
     allowed.add(id);return handler;
   });

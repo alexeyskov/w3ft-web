@@ -69,6 +69,8 @@ make maps
 
 For maps you are entitled to use, you can also put loose `.w3m`, `.w3x` and `.w3n` files under `var/maps/`. If `resources/Maps/` exists, the server uses it by default instead. Select a directory explicitly with `./run.sh --maps-dir var/maps`. New maps become available when the game is restarted. Custom maps may have additional authors and third-party content; a Warcraft license does not settle those rights.
 
+The web launcher's **Maps** tab keeps uploaded maps and campaigns in the player's browser. For an individual campaign, select its extracted `.w3n` file under **Uploaded campaigns**, then choose **Single Player → Custom Campaigns** in the game. The worker mounts it in the game's `Campaigns` directory. When updating an existing compatible build, run `.venv/bin/python tools/package_runtime.py` and deploy the updated launcher and runtime modules together.
+
 ## 4. Translate and compile
 
 Fresh output directories are required for the translation step:
@@ -79,6 +81,8 @@ make runtime
 ```
 
 The first command translates these four images into `var/lift-compact/{war3,game,storm,ijl15}`; this directory name is retained for compatibility. The DLLs are rebased using their PE relocation tables before translation. Input installation files are not modified: their original hashes are still verified, and the loader applies the same relocations at startup. Flag liveness analysis is enabled during translation. The builder applies register localization after its recursion protection and compiles with `-O2`.
+
+The lifter also converts recognized x86 jump tables into guarded C switches (`JTSWITCH`). When upgrading older generated C, move the existing `var/lift-compact` aside and run both commands above. Each module in `build.json` reports its number of optimized jump sites in `jump_table_sites`. For an A/B reference, pass `--no-jump-tables` to each translation command below.
 
 For the tested 1.26a `game.dll`, the builder also adapts W3TrueWidescreen's UI-width, anchoring and perspective corrections. The launcher defaults to **16:9 at 1600×900**; **Settings → Aspect ratio** offers **16:9 | 16:10 | 4:3** and filters the resolution list. The browser remembers the selected format and each format's last resolution; 16:10 starts at 1600×1000. Existing 4:3 launcher settings migrate to 16:9 using the closest available height, retaining the previous 4:3 resolution for switching back. Existing version-3 preferences keep their selection when 16:10 is added. The in-game HUD uses `StretchedConsole=1`: the panels, buttons and minimap span the screen. The world keeps its original vertical bounds (`WorldFullHeight=0`). Other game revisions need a separately verified adaptation before widescreen can be enabled.
 

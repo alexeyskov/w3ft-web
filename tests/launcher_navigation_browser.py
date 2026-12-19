@@ -68,6 +68,11 @@ async def check_navigation(browser, base):
                 await page.locator(f'#tab-{tab}').click()
                 assert await page.locator(f'#pane-{tab}').is_visible()
                 assert await page.locator('.content > [role=tabpanel]:visible').count() == 1
+                if tab == 'maps':
+                    headings = await page.locator('#pane-maps section h2 [data-i18n]').all_text_contents()
+                    assert headings == (['Загруженные карты', 'Загруженные кампании'] if language == 'ru'
+                                        else ['Uploaded maps', 'Uploaded campaigns'])
+                    assert await page.locator('#import-campaigns').get_attribute('accept') == '.w3n'
             await page.locator('#info-tab-credits').click()
             assert await page.locator('#info-pane-credits').is_visible()
             assert await page.locator('#tab-about').get_attribute('aria-selected') == 'true'
@@ -80,19 +85,19 @@ async def check_navigation(browser, base):
             assert await page.locator('#user-agreement').is_visible()
             await page.locator('#agreement-close').click()
             assert page.url==location and await page.locator('#launch').is_enabled()
-            await page.locator('#changelog-preview').click()
+            await page.locator('#changelog-open').click()
             heading = ' '.join((await page.locator('#changelog .changelog-release').first.inner_text()).split())
-            assert heading == ('Версия' if language=='ru' else 'Version')+' 0.1.4 24.11.2026', heading
+            assert heading == ('Версия' if language=='ru' else 'Version')+' 0.1.5 10.12.2026', heading
             await page.keyboard.press('Escape')
             assert await page.locator('#changelog').is_hidden()
             await page.evaluate('document.activeElement.blur()')
-            assert await page.locator('#latest-changes li').count() == 1
+            assert await page.locator('#changelog ul').first.locator('li').count() == 2
             await page.screenshot(path=str(OUTPUT/f'{browser.browser_type.name}-play-{language}.png'),full_page=True)
             await page.locator('#tab-about').click()
             await page.screenshot(path=str(OUTPUT/f'{browser.browser_type.name}-about-{language}.png'),full_page=True)
         for width in [1024,820,768,390,320]:
             await page.set_viewport_size({'width':width,'height':844})
-            for tab in ['play','game','about']:
+            for tab in ['play','maps','game','about']:
                 await page.locator(f'#tab-{tab}').click()
                 assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (width,tab)
                 bounds=await page.locator(f'#tab-{tab}').bounding_box()

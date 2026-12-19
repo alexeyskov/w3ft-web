@@ -18,7 +18,7 @@ export class GuestThreadExit extends Error {
 }
 
 export class WarcraftHost {
-  constructor({memory, readFile, readFileLater = null, fileSize, listFiles = () => [], log = () => {}, graphics = null, audio = null, video = null, network = null, clock = () => performance.now(), commandLine = 'war3.exe -opengl -window',tlsSlots,resolution,graphicsSettings,allowLocalFiles=false} = {}) {
+  constructor({memory, readFile, readFileLater = null, fileSize, listFiles = () => [], log = () => {}, graphics = null, audio = null, video = null, network = null, clock = () => performance.now(), commandLine = 'war3.exe -opengl -window',tlsSlots,resolution,graphicsSettings,allowLocalFiles=false,language} = {}) {
     this.memory = memory;
     this.capacity = 0x78000000;
     this.readFile = readFile;
@@ -41,7 +41,7 @@ export class WarcraftHost {
     this.historyIds = new Uint32Array(64); this.historyThreads = new Uint32Array(64); this.historyReturns = new Uint32Array(64); this.historyCount = 0;
     this._viewDepth = 0;
     this._attach(memory.buffer);
-    installKernel(this); installCRT(this); installPlatform(this);
+    installKernel(this, language === 'ru' ? 1251 : 1252); installCRT(this); installPlatform(this);
   }
   attach(instance) {
     this.instance = instance; this.exports = instance.exports;

@@ -1,12 +1,13 @@
 // The guest filesystem owns these bytes. Persistence receives immutable
 // snapshots, so a later WriteFile cannot change an IndexedDB transaction.
+// keysChanged: called when a path appears or disappears (kernel.mjs).
 export class FileOverlay extends Map {
-  constructor(){super();this.dirty=new Set();this.deleted=new Set();}
-  set(path,data){super.set(path,data);this.dirty.add(path);this.deleted.delete(path);return this;}
-  delete(path){const existed=super.delete(path);if(existed){this.dirty.add(path);this.deleted.add(path);}return existed;}
+  constructor(){super();this.dirty=new Set();this.deleted=new Set();this.keysChanged=null;}
+  set(path,data){const added=!this.has(path);super.set(path,data);this.dirty.add(path);this.deleted.delete(path);if(added)this.keysChanged?.();return this;}
+  delete(path){const existed=super.delete(path);if(existed){this.dirty.add(path);this.deleted.add(path);this.keysChanged?.();}return existed;}
   clear(){for(const path of this.keys())this.delete(path);}
   // Gone without a trace: the saves never had this file.
-  forget(path){super.delete(path);this.dirty.delete(path);this.deleted.delete(path);}
+  forget(path){const existed=super.delete(path);this.dirty.delete(path);this.deleted.delete(path);if(existed)this.keysChanged?.();}
   checkpoint(){this.dirty.clear();this.deleted.clear();}
   changes(ready=()=>true){
     const files=[],deleted=[];
@@ -23,6 +24,25 @@ export const isScreenshot=path=>/^screenshots\//i.test(path);
 // apart from the saves, and are never sent to the server.
 export const USER_MAPS='maps/download/';
 export const isUserMap=path=>/^maps\/download\/[^/]+\.w3[mx]$/i.test(path);
+const isUserCampaign=path=>/^campaigns\/[^/\\:]+\.w3n$/i.test(path);
+
+// The launcher supplies bare filenames. Only maps participate in LAN downloads.
+export function mountUserFiles(overlay, files) {
+  let maps = 0, campaigns = 0;
+  for (const file of files) {
+    if (!(file?.data instanceof Blob) || typeof file.path !== 'string' || /[/\\:\x00-\x1f]/.test(file.path)) continue;
+    const name = file.path.toLowerCase();
+    if (isUserMap(USER_MAPS + name)) {
+      overlay.set(USER_MAPS + name, new StoredFile(file.data));
+      maps++;
+    } else if (isUserCampaign('campaigns/' + name)) {
+      overlay.set('campaigns/' + name, new StoredFile(file.data));
+      campaigns++;
+    }
+  }
+  return {maps, campaigns};
+}
+
 // A stored map in the guest filesystem without its bytes in memory: read in
 // 256 KiB blocks from its Blob (on disk in the browser's storage) as Warcraft
 // reads it. A dedicated worker reads Blobs synchronously (FileReaderSync).
@@ -87,7 +107,7 @@ export function saveSnapshot(host,{full=false,separateMaps=false}={}){
   }
   // MPQ saves are written in multiple calls. A timer or runtime stop must not
   // overwrite the last good IndexedDB save with an unfinished open file.
-  const writing=openForWriting(host),saved=path=>!isScreenshot(path)&&!(separateMaps&&isUserMap(path));
+  const writing=openForWriting(host),saved=path=>!isScreenshot(path)&&!(separateMaps&&(isUserMap(path)||isUserCampaign(path)));
   const ready=path=>saved(path)&&!writing.has(path),overlay=host.virtualFiles;
   if(!full)return overlay.changes(ready);
   return {files:[...overlay].filter(([path])=>ready(path)).map(([path,data])=>({path,data:data.slice()})),

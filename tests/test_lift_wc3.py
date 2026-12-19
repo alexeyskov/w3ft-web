@@ -148,6 +148,89 @@ class LifterTests(unittest.TestCase):
             self.assertIn("sub_00401010(c)", source)
             self.assertEqual(json.loads((root / "lift/report.json").read_text())["generated_functions"], 2)
 
+    @unittest.skipUnless(shutil.which('clang'), 'clang executes the translated fixture')
+    def test_relocated_jump_table_and_runtime_fallback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image = root / 'switch.exe'
+            data = pe32_fixture()
+            # cmp eax,2; ja default; jmp [eax*4+table]. The two targets
+            # use ADC to consume CF left by the range check. Cases 0/2 alias.
+            code = bytes.fromhex('83 f8 02 77 0f ff 24 85 20 10 40 00 '
+                                 '83 d3 05 c3 83 d3 09 c3 bb 2a 00 00 00 c3')
+            data[0x200:0x200 + len(code)] = code
+            struct.pack_into('<III', data, 0x220, 0x40100c, 0x401010, 0x40100c)
+            struct.pack_into('<I', data, 0x98 + 224 + 8, 0x30)
+            struct.pack_into('<II', data, 0x98 + 96 + 5 * 8, 0x3000, 16)
+            struct.pack_into('<II4H', data, 0x600, 0x1000, 16, 0x3008, 0x3020, 0x3024, 0x3028)
+            image.write_bytes(data)
+            for enabled in (False, True):
+                with self.subTest(enabled=enabled):
+                    out = root / str(enabled)
+                    report = adapter.generate(image, out, max_functions=0, image_base=0x500000,
+                                              jump_tables=enabled)
+                    self.assertEqual(report['failed_functions'], 0)
+                    self.assertEqual(report['jump_table_sites'], int(enabled))
+                    (out / 'main.c').write_text('''
+#include "decls.h"
+#include <assert.h>
+#include <stdlib.h>
+uint8_t *g_mem; uint64_t g_mem_size;
+static unsigned dispatches;
+_Noreturn void wc3_cpu_fault(CPU *c,uint32_t p,const char *s) { abort(); }
+void dispatch_tail(CPU *c) {
+    ++dispatches;
+    switch (c->eip) {
+        case 0x50100c: sub_0050100c(c); return;
+        case 0x501010: sub_00501010(c); return;
+        default: abort();
+    }
+}
+static void check(unsigned index, unsigned ebx, unsigned calls) {
+    CPU c={0}; c.eax=index; c.esp=4096; c.ebx=100;
+    MR32(c.esp)=1234; dispatches=0;
+    sub_00501000(&c);
+    assert(c.ebx==ebx && c.eip==1234 && c.esp==4100 && dispatches==calls);
+}
+int main(void) {
+    g_mem_size=0x502000; g_mem=calloc(1,g_mem_size);
+    MR32(0x501020)=0x50100c; MR32(0x501024)=0x501010; MR32(0x501028)=0x50100c;
+    check(0,106,SLOW); check(1,110,SLOW); check(2,105,SLOW);
+    check(3,42,0); check(0xffffffffu,42,0);
+    MR32(0x501020)=0x501010; check(0,110,1);
+    free(g_mem);
+}
+''')
+                    subprocess.run(['clang', '-std=c11', '-O2', f'-DSLOW={int(not enabled)}',
+                                    '-I'+str(ROOT / 'runtime'), str(out / 'main.c'),
+                                    str(out / 'shard_0000.c'), str(ROOT / 'runtime/cpu.c'),
+                                    '-lm', '-o', str(out / 'run')], check=True)
+                    subprocess.run([str(out / 'run')], check=True)
+
+    def test_two_level_switch_avoids_duplicating_registered_case_loops(self):
+        data = pe32_fixture()
+        # cmp eax,2; ja default; ecx = byte_table[eax]; jmp [targets+ecx*4].
+        # Case 0 increments eax and loops to the range check. Case 1 has
+        # a long straight-line body, separate from the exit for out-of-range.
+        code = bytes.fromhex('83 f8 02 77 17 0f b6 88 30 10 40 00 ff 24 8d 24 10 40 00 '
+                             '40 eb ea 90 90 90 90 90 c3 c3')
+        data[0x200:0x200 + len(code)] = code
+        struct.pack_into('<II', data, 0x224, 0x401013, 0x401016)
+        data[0x230:0x233] = bytes([0, 1, 1])
+        struct.pack_into('<I', data, 0x98 + 224 + 8, 0x34)
+        pe = pefile.PE(data=bytes(data))
+        with adapter.isolated_lifter() as vendor:
+            for entries, case_expands in [({0x401013, 0x401016}, False), ({0x401013}, True)]:
+                with self.subTest(entries=entries):
+                    lifter = adapter.target_lifter(vendor)(pe, adapter.executable_sections(pe),
+                                                           dispatch_entries=entries)
+                    for entry, expands in [(0x401000, True), (0x401013, case_expands)]:
+                        lifter.discover(entry, maxins=3)
+                        self.assertEqual(0x40100c in lifter.jtab, expands)
+                        if expands:
+                            self.assertGreater(lifter.split_blocks, 0)
+                            self.assertEqual(lifter.jtab[0x40100c][2], [0x401013, 0x401016])
+
     def test_limit_reports_unresolved_code_and_preserves_prior_output(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -26,7 +26,7 @@ VENDOR = ROOT / "vendor" / "nfsu2"
 # enabling upstream LREGS here would hide the virtual self-call patterns.
 LIFT_ENV = {
     "FTOL2INL": "0", "INLINE_LIST": "", "INLINE": "0", "OVERRIDE": "",
-    "HOOKS": "", "FLAGABI": "", "FLAGOPT": "1", "JTSWITCH": "0",
+    "HOOKS": "", "FLAGABI": "", "FLAGOPT": "1", "JTSWITCH": "1",
     "LREGS": "0", "X87OPT": "0", "X87PC": "1", "RETEIP": "1",
     "WATCH": "0", "COVERAGE": "0",
 }
@@ -91,11 +91,12 @@ def flag_liveness(vendor, blocks, addrs, in_text):
 
 
 @contextlib.contextmanager
-def isolated_lifter():
+def isolated_lifter(environment=None):
     """Use pristine vendored code; configure the new target in this adapter."""
-    old = {key: os.environ.get(key) for key in LIFT_ENV}
+    environment = LIFT_ENV if environment is None else environment
+    old = {key: os.environ.get(key) for key in environment}
     old_path = sys.path[:]
-    os.environ.update(LIFT_ENV)
+    os.environ.update(environment)
     sys.path.insert(0, str(VENDOR / "tools"))
     try:
         spec = importlib.util.spec_from_file_location("wc3_vendor_lift", VENDOR / "tools/lift.py")
@@ -218,7 +219,7 @@ def executable_sections(pe):
 def target_lifter(vendor):
     """Separate target-specific fixes from the pristine upstream lifter."""
     class WarcraftLifter(vendor.Lifter):
-        def __init__(self, pe, sections, comments=True):
+        def __init__(self, pe, sections, comments=True, dispatch_entries=()):
             self.comments = comments
             self.trap = True
             self.traps = 0
@@ -238,15 +239,38 @@ def target_lifter(vendor):
             self.TDATA = bytes(blob)
             self.md = vendor.Cs(vendor.CS_ARCH_X86, vendor.CS_MODE_32)
             self.md.detail = True
+            self.dispatch_entries = frozenset(dispatch_entries)
+            self.expand_registered_tables = True
 
         def in_text(self, address):
             return any(low <= address < high for low, high in self.code_ranges)
 
+        def _jt_table(self, instructions, bound):
+            table = super()._jt_table(instructions, bound)
+            if table and not self.expand_registered_tables and self.dispatch_entries.issuperset(table[2]):
+                return None
+            return table
+
         def discover(self, entry, maxins=4000):
+            self.expand_registered_tables = True
+            blocks, calls = self.discover_chunks(entry, maxins)
+            # A PE relocation often registers each case as an independent
+            # function. A case that loops back to the switch would otherwise
+            # acquire a copy of every sibling case. Keep its original tail
+            # dispatch when all destinations already have standalone entries.
+            if (entry in self.dispatch_entries and
+                    any(entry in targets and self.dispatch_entries.issuperset(targets)
+                        for _, _, targets in self.jtab.values())):
+                self.expand_registered_tables = False
+                blocks, calls = self.discover_chunks(entry, maxins)
+            return blocks, calls
+
+        def discover_chunks(self, entry, maxins):
             # Upstream stops straight-line decoding after maxins, even in
             # large generated initializers. Continue in a new basic block;
             # lift() emits a real fall-through GOTO without an x86 CALL/RET.
             blocks, calls, pending = {}, set(), collections.deque([entry])
+            jump_tables = {}
             self.split_blocks = 0
             self.capped_endpoints = set()
             while pending:
@@ -254,6 +278,9 @@ def target_lifter(vendor):
                 if address in blocks:
                     continue
                 found, targets = super().discover(address, maxins=maxins)
+                # Upstream resets jtab on each discovery, including when we
+                # resume a long straight-line block in the same function.
+                jump_tables.update(self.jtab)
                 calls.update(targets)
                 for start, block in found.items():
                     if start in blocks:
@@ -274,6 +301,7 @@ def target_lifter(vendor):
                         self.capped_endpoints.add(last.address)
             self.capped_blocks = len(self.capped_endpoints)
             self.empty_blocks = sum(not block for block in blocks.values())
+            self.jtab = jump_tables
             return blocks, calls
 
         def lift(self, entry):
@@ -367,7 +395,8 @@ def target_lifter(vendor):
 
 def generate(image: Path, output: Path, max_functions: int = 128,
              functions_per_shard: int = 64, comments: bool = True, module_name: str | None = None,
-             scan_data_pointers: str = "auto", scan_code_pointers: str = "auto", image_base: int | None = None):
+             scan_data_pointers: str = "auto", scan_code_pointers: str = "auto", image_base: int | None = None,
+             jump_tables: bool = True):
     import pefile
 
     try:
@@ -424,8 +453,10 @@ def generate(image: Path, output: Path, max_functions: int = 128,
     reports, sources, references = [], [], set()
     errors, trap_kinds = [], collections.Counter()
     unique_insns = {}
-    with isolated_lifter() as vendor:
-        lifter = target_lifter(vendor)(pe, sections, comments=comments)
+    environment = {**LIFT_ENV, "JTSWITCH": "1" if jump_tables else "0"}
+    table_sites = set()
+    with isolated_lifter(environment) as vendor:
+        lifter = target_lifter(vendor)(pe, sections, comments=comments, dispatch_entries=queue)
         while pending and (max_functions == 0 or len(reports) < max_functions):
             address = pending.popleft()
             if address in visited:
@@ -436,6 +467,7 @@ def generate(image: Path, output: Path, max_functions: int = 128,
             result = {"address": f"0x{address:08x}", "origin": sorted(origins.get(address, {"direct_call"}))}
             try:
                 source, targets = lifter.lift(address)
+                table_sites.update(lifter.jtab)
                 # Upstream sometimes explicitly treats decoded instructions as
                 # no-ops. Report these separately from Unsupported exceptions.
                 suspect = sum(bool(re.search(r"no effect|refinement step skipped|/\* pfnacc|/\* pfpnacc|int3: padding", line))
@@ -535,7 +567,8 @@ def generate(image: Path, output: Path, max_functions: int = 128,
         "preferred_base": f"0x{preferred_base:08x}", "image_size": pe.OPTIONAL_HEADER.SizeOfImage,
         "upstream": json.loads((VENDOR / "provenance.json").read_text()),
         "profile": {"nfs_operand_patches": False, "nfs_retpast_addresses": False,
-                    "nfs_inline_addresses": False, "nfs_hooks": False, "environment": LIFT_ENV},
+                    "nfs_inline_addresses": False, "nfs_hooks": False, "environment": environment},
+        "jump_table_sites": len(table_sites),
         "runtime_available": False, "complete_program": False,
         "wasm_built": False, "gameplay_verified": False,
         "explicit_traps_for_empty_or_capped_blocks": True,
@@ -590,6 +623,8 @@ def main():
     parser.add_argument("--max-functions", type=int, default=128, help="Bounded analysis; 0 means unlimited")
     parser.add_argument("--functions-per-shard", type=int, default=64)
     parser.add_argument("--no-comments", action="store_true")
+    parser.add_argument("--no-jump-tables", action="store_true",
+                        help="Use indirect dispatch for jump tables (reference build for comparison)")
     parser.add_argument("--module", help="C symbol prefix (default: sanitized image stem)")
     parser.add_argument("--scan-data-pointers", choices=("auto", "always", "never"), default="auto",
                         help="Scan aligned data pointers for callbacks; auto only when no HIGHLOW relocations exist")
@@ -602,12 +637,13 @@ def main():
     try:
         report = generate(args.image.resolve(), args.output.resolve(), args.max_functions,
                           args.functions_per_shard, not args.no_comments, args.module,
-                          args.scan_data_pointers, args.scan_code_pointers, args.image_base)
+                          args.scan_data_pointers, args.scan_code_pointers, args.image_base,
+                          jump_tables=not args.no_jump_tables)
     except (OSError, ValueError, ImportError) as exc:
         parser.exit(2, f"lift_wc3: {exc}\n")
     print(json.dumps({key: report[key] for key in (
         "image", "attempted_functions", "generated_functions", "failed_functions",
-        "unsupported_instructions", "truncated_labels", "capped_blocks", "pending_candidates",
+        "jump_table_sites", "unsupported_instructions", "truncated_labels", "capped_blocks", "pending_candidates",
         "runtime_available", "wasm_built", "gameplay_verified")}, indent=2))
     print(f"Report: {args.output / 'report.json'}")
     if args.strict and any(report[key] for key in (

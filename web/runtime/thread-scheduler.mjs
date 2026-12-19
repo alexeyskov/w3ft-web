@@ -42,7 +42,8 @@ export class GuestThreadScheduler {
       threadId:item.id,clockOrigin:performance.timeOrigin,guestBase:this.host.base,permissionsBase:this.host.permissionsBase,
       processStarted:this.host.started,localImports:item.localImports,
       graphicsBatch:this.host.graphicsBatchRegistry?.buffer,nativeGraphics:this.nativeGraphics,doorbell:this.doorbell.buffer,
-      threadState:this.host.threadContexts.get(item.cpu).buffer,tlsSlots:this.host.tlsSlots.transfer};
+      threadState:this.host.threadContexts.get(item.cpu).buffer,tlsSlots:this.host.tlsSlots.transfer,
+      ...this.host.fileVersion?.buffer instanceof SharedArrayBuffer?{fileVersion:this.host.fileVersion.buffer}:{}};
   }
   create(entry,arg,flags=0,stackSize=0) {
     if(this.stopped)throw new GuestFault('Guest process has stopped');
